@@ -207,6 +207,26 @@ them on a list.
 The three xanadu references that draw through a real bump map differ by
 2.0, 2.6 and 17.2 per cent of their pixels between the two.
 
+## Making one is the engine's job too
+
+2026-11-28. The engine could read a bump map and had no way to make one,
+so the first game that wanted one wrote `normals_of` for itself, and the
+second game to want one was about to write it again. It is arithmetic on a
+field of numbers with no GPU in it, which is what this module is for, so
+it lives here now and xanadu calls it.
+
+What it carries with it is the two lessons above, which are the two things
+a caller gets wrong. The sign: the map is `(-dh/du, -dh/dv, 1)`
+normalised, and the negative of that is a height field turned inside out,
+which lights domes as hollows and looks fine doing it. And the scale: each
+axis is divided by how much world its own texel is worth, so a half in
+green is half a unit along v whatever v is worth in metres.
+
+`texture::tests::a_field_of_heights_leans_the_way_it_rises` holds both,
+against `flat` and against itself rather than against a reference, for the
+reason the section above gives: a blessed picture of the inside-out one
+would have held it for ever.
+
 ## Acceptance criteria
 
 - Two draws of one mesh with different bump maps are two batches, and a draw

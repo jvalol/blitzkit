@@ -3,6 +3,8 @@
 //! See `specs/0011-textures.md`. Decoding and the mip chain happen here, on the
 //! CPU, so they can be checked without a GPU. Uploading is the renderer's job.
 
+use glam::vec3;
+
 /// Color values are treated as sRGB, matching the surface format the renderer
 /// picks, so a texture looks the way the image file looks.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -154,9 +156,127 @@ fn halve(level: &MipLevel) -> MipLevel {
     }
 }
 
+/// A field of heights turned into the bytes of a normal map.
+///
+/// **The other half of spec 0110.** The engine reads a bump map and had no
+/// way to make one, so the first game to want one wrote this, and the
+/// second would have written it again. It is arithmetic on a field of
+/// numbers with no GPU in it, which is this module's whole job.
+///
+/// **Raw bytes and not an encoded image.** The bump binding reads the
+/// upload through `DATA`, which is the same bytes as numbers rather than as
+/// a colour. Put the sRGB curve on a direction and it is not that
+/// direction: a half encodes to 188, so a surface meant to lean a little
+/// leans a long way.
+///
+/// `per_u` and `per_v` are how much world a texel is worth each way, which
+/// is what turns a difference in height into a slope rather than into a
+/// number of texels.
+///
+/// **`wrapped` is a question about what the texture is for.** The street's
+/// face is laid on the street once and its edges are its kerbs, so a slope
+/// read there is read from the edge inward. A tile of grit is repeated down
+/// a path, so its left neighbour is its own right edge and that is where the
+/// slope at its border comes from.
+///
+/// It is a correctness worth having and not a fault anybody would see: a
+/// clamped border reads its own height twice over half the span, which on a
+/// smooth field comes out within a byte of the right answer. What keeps a
+/// tile seamless is sowing its stones across the border, which is the
+/// caller's business.
+pub fn normals_of(
+    wide: usize,
+    tall: usize,
+    high: &[f32],
+    per_u: f32,
+    per_v: f32,
+    wrapped: bool,
+) -> Vec<u8> {
+    let step = |n: usize, by: isize, many: usize| {
+        if wrapped {
+            (n as isize + by).rem_euclid(many as isize) as usize
+        } else if by < 0 {
+            n.saturating_sub(1)
+        } else {
+            (n + 1).min(many - 1)
+        }
+    };
+    // how many texels apart the two samples are, which is two everywhere
+    // but at a clamped edge, where one of them is the texel itself
+    let apart = |a: usize, b: usize| if wrapped { 2.0 } else { (b - a) as f32 };
+    let byte = |n: f32| ((n * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let mut pixels = Vec::with_capacity(wide * tall * 4);
+
+    for y in 0..tall {
+        for x in 0..wide {
+            let (left, right) = (step(x, -1, wide), step(x, 1, wide));
+            let (near, far) = (step(y, -1, tall), step(y, 1, tall));
+            let du =
+                (high[y * wide + right] - high[y * wide + left]) / (apart(left, right) * per_u);
+            let dv = (high[far * wide + x] - high[near * wide + x]) / (apart(near, far) * per_v);
+            let out = vec3(-du, -dv, 1.0).normalize();
+
+            pixels.extend_from_slice(&[byte(out.x), byte(out.y), byte(out.z), 255]);
+        }
+    }
+
+    pixels
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 0110: a field with nothing in it is the flat map, and a slope
+    /// leans away from the way it rises.
+    ///
+    /// **Compared with each other and with `flat`, never with a reference.**
+    /// That spec's own lesson: a bump map turned half a turn about the
+    /// normal lights a street of domes as a street of hollows, every
+    /// picture test in both repos passed through it, and a blessed picture
+    /// of the wrong one would have held it for ever.
+    #[test]
+    fn a_field_of_heights_leans_the_way_it_rises() {
+        let flat = normals_of(4, 4, &[0.0; 16], 0.1, 0.1, false);
+        let one = TextureData::flat().levels[0].pixels.clone();
+
+        for texel in flat.as_chunks::<4>().0 {
+            assert_eq!(texel, &one[..], "a field with no shape in it is not flat");
+        }
+
+        // a ramp going up with u, which is a surface leaning back against it
+        let mut up = [0.0f32; 16];
+
+        for (n, one) in up.iter_mut().enumerate() {
+            *one = (n % 4) as f32 * 0.05;
+        }
+
+        let leaning = normals_of(4, 4, &up, 0.1, 0.1, false);
+        let middle = &leaning[5 * 4..][..3];
+
+        assert!(
+            middle[0] < 120,
+            "a surface rising with u leans to {} in red, which is toward it",
+            middle[0]
+        );
+        assert_eq!(middle[1], 128, "a ramp across u leans in green");
+
+        // and the steeper it is, the further it leans
+        let mut steeper = up;
+
+        for one in steeper.iter_mut() {
+            *one *= 3.0;
+        }
+
+        let more = normals_of(4, 4, &steeper, 0.1, 0.1, false);
+
+        assert!(
+            more[5 * 4] < middle[0],
+            "three times the slope leans no further: {} against {}",
+            more[5 * 4],
+            middle[0]
+        );
+    }
 
     /// Spec 0047: a stencilled word has holes and a drawn one does not.
     #[test]
