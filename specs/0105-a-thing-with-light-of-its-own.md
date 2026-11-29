@@ -43,9 +43,33 @@ the size says so.
 `push_glowing` is the way to ask. It sits beside `push_surface`, which is the
 other push that reaches past the defaults.
 
+## A picture on it, 2026-11-28
+
+`push_glowing` took no texture, so a surface could have light of its own or
+an image on it and not both. For a lamp's glass or a lit panel that is the
+whole requirement: those are a shape and one colour. Anything whose shape is
+drawn rather than built had to choose.
+
+xanadu asked. Its pool rays are a star burst over each underwater lamp, and
+the shape of a star burst lives in a picture's alpha, not in a mesh. Lit
+rather than glowing, every one of them drew black on the side facing the
+room, because the lamp making the ray sits inside the ray.
+
+So `push_glowing_textured`, and both of them now go through one private
+`push_giving_off` that decides the bracket, which is what `push_surface`
+already does for everything else.
+
+**And a note the caller needs.** The engine reads translucency off the
+material's alpha alone, per `Instance::is_translucent`, never off the
+picture's. A star burst pushed at a flat alpha of one lands in the opaque
+bracket and draws as a solid cut-out of itself, with the whole of its shape
+thrown away. That is spec 0018's rule working as written rather than a fault
+here, but it is the first thing a textured glow gets wrong.
+
 ## Acceptance criteria
 
 - An instance is still small, and `glow` sits where the layout says. — `renderer::scene::tests::an_instance_is_small`
+- A thing with light of its own may wear a picture, and the plain push still wears white. — `renderer::scene::tests::a_glowing_thing_may_wear_a_picture`
 
 That test carried the size, the offsets and the vertex attributes before this
 and carries the new field in all three now. A term added without its

@@ -842,6 +842,43 @@ impl Scene {
         shininess: f32,
         glow: f32,
     ) {
+        self.push_giving_off(mesh, TextureId::WHITE, transform, color, shininess, glow);
+    }
+
+    /// The same with a picture on it, for a light whose shape is in a
+    /// texture rather than in its mesh.
+    ///
+    /// **Why this exists.** Spec 0105 gave a surface light of its own and
+    /// gave it only to plain colour, which is right for a lamp's glass or a
+    /// lit panel: those are a shape and one colour. A star burst, a gauge
+    /// face, anything whose shape is drawn rather than built, has to carry
+    /// that shape in a picture's alpha, and until this it had to choose
+    /// between the picture and the light. xanadu's pool rays asked on
+    /// 2026-11-28: lit rather than glowing, the side of each one facing you
+    /// is the side its own lamp is behind, so half of them drew black.
+    pub fn push_glowing_textured(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        shininess: f32,
+        glow: f32,
+    ) {
+        self.push_giving_off(mesh, texture, transform, color, shininess, glow);
+    }
+
+    /// What both of the above are, so that one place decides which bracket
+    /// a thing with light of its own goes in.
+    fn push_giving_off(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        shininess: f32,
+        glow: f32,
+    ) {
         let into = if self.into_reflections {
             &mut self.reflected
         } else {
@@ -851,7 +888,7 @@ impl Scene {
         let mut instance = Instance::new(transform, color, shininess);
         instance.glow = glow;
 
-        into.entry((mesh, TextureId::WHITE, TextureId::FLAT))
+        into.entry((mesh, texture, TextureId::FLAT))
             .or_default()
             .push(instance);
     }
@@ -1814,6 +1851,58 @@ mod tests {
     }
 
     /// Spec 0098: the cap in Rust and the cap in the shader are one number.
+    /// Spec 0105: a thing with light of its own may wear a picture.
+    ///
+    /// **Both halves, because either alone is useless.** A glow that loses
+    /// the texture draws the mesh's whole shape flat white, which for a
+    /// star burst is a white square. A texture that loses the glow leaves
+    /// the surface lit by whatever is around it, which for a lamp's own
+    /// flare is nothing: xanadu's pool rays drew black on the side facing
+    /// the room, since the lamp making them is inside them.
+    #[test]
+    fn a_glowing_thing_may_wear_a_picture() {
+        let mut scene = Scene::new();
+        let picture = TextureId(7);
+
+        scene.push_glowing_textured(
+            MeshId(0),
+            picture,
+            &Transform::at(glam::Vec3::ZERO),
+            glam::vec4(2.0, 3.0, 4.0, 0.9),
+            0.0,
+            1.0,
+        );
+
+        let kept: Vec<_> = scene.instances().collect();
+
+        assert_eq!(kept.len(), 1, "one push, {} instances", kept.len());
+        assert_eq!(kept[0].glow, 1.0, "the glow was dropped");
+
+        let wearing: Vec<TextureId> = scene.instances.keys().map(|key| key.1).collect();
+
+        assert_eq!(
+            wearing,
+            vec![picture],
+            "a glowing thing came out wearing {:?} rather than its picture",
+            wearing
+        );
+
+        // and the plain one still goes where it always did, so that this
+        // did not move the push sixteen games call
+        let mut plain = Scene::new();
+        plain.push_glowing(
+            MeshId(0),
+            &Transform::at(glam::Vec3::ZERO),
+            glam::vec4(2.0, 3.0, 4.0, 1.0),
+            0.0,
+            1.0,
+        );
+
+        let white: Vec<TextureId> = plain.instances.keys().map(|key| key.1).collect();
+
+        assert_eq!(white, vec![TextureId::WHITE], "the plain glow moved");
+    }
+
     #[test]
     fn the_tracer_holds_the_same_cap() {
         use crate::shaders::{says, TRACE};
