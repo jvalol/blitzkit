@@ -487,7 +487,76 @@ fn nearest_face(box_: &Aabb, point: Vec3) -> Vec3 {
 ///
 /// It gives up after four surfaces, so a corner settles instead of ringing
 /// between two walls forever.
+/// The same sweep against a box that can be turned. Spec 0035, and
+/// xanadu's spec 0136, which is what asked for it.
+///
+/// **In the box's own frame rather than in a second test.** `sweep_sphere`
+/// above is a slab test and three quarters of its length is the reasoning
+/// about resting contact, which is the part that was hard and the part that
+/// a turned box needs exactly as much. So nothing here decides anything:
+/// the sphere and its movement go into the box's frame, where the box is
+/// axis aligned and is that function's own problem, and the normal that
+/// comes back is turned into the world again.
+///
+/// A box with no turn in it costs one quaternion multiply of identity and
+/// gives the same answer, which is what lets a world of walls go through
+/// here without being split into turned and unturned first.
+pub fn sweep_sphere_turned(sphere: &Sphere, movement: Vec3, box_: &Obb) -> Option<Hit> {
+    let into = box_.turn.inverse();
+    let here = Sphere::new(into * (sphere.center - box_.at), sphere.radius);
+    let along = into * movement;
+    let square = Aabb::new(-box_.half, box_.half);
+
+    sweep_sphere(&here, along, &square).map(|hit| Hit {
+        distance: hit.distance,
+        point: box_.at + box_.turn * hit.point,
+        normal: box_.turn * hit.normal,
+    })
+}
+
 pub fn move_and_slide(sphere: Sphere, velocity: Vec3, dt: f32, colliders: &[Aabb]) -> Vec3 {
+    slide(sphere, velocity, dt, |moving, remaining| {
+        colliders
+            .iter()
+            .filter_map(|box_| sweep_sphere(moving, remaining, box_))
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
+    })
+}
+
+/// The same against boxes that can be turned, which is what a building
+/// standing on curved ground is made of. xanadu's spec 0136.
+///
+/// **Its own name rather than a parameter on the one above.** Sixteen games
+/// call that one with a list of `Aabb`s and a world with no turn in it
+/// should not have to say so at every call site, which is the argument
+/// `Scene::push_bumped` makes next door for the same shape of choice.
+pub fn move_and_slide_turned(sphere: Sphere, velocity: Vec3, dt: f32, colliders: &[Obb]) -> Vec3 {
+    slide(sphere, velocity, dt, |moving, remaining| {
+        colliders
+            .iter()
+            .filter_map(|box_| sweep_sphere_turned(moving, remaining, box_))
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
+    })
+}
+
+/// The sliding itself, which both of the above are.
+///
+/// **One loop and not two.** Everything hard about moving against a surface
+/// is in here: stopping short by a skin, separating a body that started in
+/// contact, and the three ways of unsticking it that were tried and
+/// rejected. A second copy of that for turned boxes would be two accounts
+/// of one thing, which is the fault this project has written down under a
+/// dozen names, and the first build of the turned slide was exactly that
+/// and had already dropped the separation step.
+///
+/// What differs between the two is which boxes are swept, so that is what
+/// is handed in.
+fn slide(
+    sphere: Sphere,
+    velocity: Vec3,
+    dt: f32,
+    nearest: impl Fn(&Sphere, Vec3) -> Option<Hit>,
+) -> Vec3 {
     let mut position = sphere.center;
     let mut remaining = velocity * dt;
 
@@ -497,10 +566,7 @@ pub fn move_and_slide(sphere: Sphere, velocity: Vec3, dt: f32, colliders: &[Aabb
         }
 
         let moving = Sphere::new(position, sphere.radius);
-        let hit = colliders
-            .iter()
-            .filter_map(|box_| sweep_sphere(&moving, remaining, box_))
-            .min_by(|a, b| a.distance.total_cmp(&b.distance));
+        let hit = nearest(&moving, remaining);
 
         let hit = match hit {
             Some(hit) => hit,
@@ -1011,6 +1077,117 @@ mod tests {
         let met = obbs_meet(&along_x, &along_z).expect("they overlap");
         assert!((met.normal - Vec3::Y).length() < 1e-4, "{}", met.normal);
         assert!((met.depth - 0.1).abs() < 1e-4, "{}", met.depth);
+    }
+
+    /// Spec 0035 and xanadu's 0136: turning the whole world turns the
+    /// answer and changes nothing else.
+    ///
+    /// **Invariance and not a hand picked stop.** The first build of this
+    /// put a body at a wall and checked that it stopped, which two wrong
+    /// implementations both passed: a frame conversion left uninverted and
+    /// a normal never turned back into the world. Stopping is not the
+    /// claim. The claim is that a scene, a body and a movement all turned
+    /// together give the turned answer, and nothing short of a correct
+    /// frame does that.
+    ///
+    /// The scene has a floor and a wall in it so the slide along a surface
+    /// is exercised and not only the stop, since the normal is what the
+    /// slide is taken from and an unturned normal slides the wrong way.
+    #[test]
+    fn turning_the_world_turns_the_answer_and_nothing_else() {
+        let radius = 0.4;
+        let dt = 1.0;
+        let from = vec3(-3.0, 1.0, 0.3);
+        let push = vec3(5.0, -2.0, 1.0);
+
+        let scene = [
+            Aabb::from_center_size(vec3(0.0, -1.0, 0.0), vec3(20.0, 2.0, 20.0)),
+            Aabb::from_center_size(vec3(2.0, 1.0, 0.0), vec3(1.0, 4.0, 8.0)),
+        ];
+
+        let plain = move_and_slide(Sphere::new(from, radius), push, dt, &scene);
+
+        // the unturned world has to give what it always gave, or every game
+        // on this engine moves the day anything switches over
+        let unturned: Vec<Obb> = scene.iter().map(Obb::from_aabb).collect();
+        let same = move_and_slide_turned(Sphere::new(from, radius), push, dt, &unturned);
+
+        assert!(
+            same.distance(plain) < 1e-5,
+            "an unturned world gives {:?} the old way and {:?} the new",
+            plain,
+            same
+        );
+
+        // and it has to be a real slide rather than a body that went
+        // nowhere, or everything below holds trivially
+        assert!(
+            plain.distance(from) > 1.0 && plain.distance(from + push * dt) > 0.1,
+            "the body went from {:?} to {:?}, which is not a slide against \
+             anything",
+            from,
+            plain
+        );
+
+        for turn in [
+            Quat::from_rotation_y(0.7),
+            Quat::from_rotation_x(0.4),
+            Quat::from_rotation_z(-1.1),
+            Quat::from_euler(glam::EulerRot::XYZ, 0.3, -0.9, 0.5),
+        ] {
+            let elsewhere: Vec<Obb> = scene
+                .iter()
+                .map(|box_| {
+                    let upright = Obb::from_aabb(box_);
+
+                    Obb::new(turn * upright.at, turn * upright.turn, upright.half)
+                })
+                .collect();
+
+            let there = move_and_slide_turned(
+                Sphere::new(turn * from, radius),
+                turn * push,
+                dt,
+                &elsewhere,
+            );
+            let back = turn.inverse() * there;
+
+            assert!(
+                back.distance(plain) < 1e-3,
+                "the world turned by {:?} gives {:?} brought back, against \
+                 {:?} standing still, which is {:.5} apart",
+                turn,
+                back,
+                plain,
+                back.distance(plain)
+            );
+
+            // **And the point it reports, which the slide above never
+            // reads.** Nothing in `slide` touches `Hit::point`, so an
+            // untransformed one survives every check above and waits for
+            // the next caller. It has to be on the box it hit, in the
+            // world.
+            let wall = elsewhere[1];
+            let hit = sweep_sphere_turned(&Sphere::new(turn * from, radius), turn * push, &wall);
+
+            if let Some(hit) = hit {
+                // on the box grown by the body's radius, which is where
+                // the middle of the sphere stands when it touches: the
+                // sweep is against the grown box, per `sweep_sphere`
+                let local = wall.turn.inverse() * (hit.point - wall.at);
+                let furthest = (0..3)
+                    .map(|n| (local[n] / (wall.half[n] + radius)).abs())
+                    .fold(0.0f32, f32::max);
+
+                assert!(
+                    (furthest - 1.0).abs() < 1e-2,
+                    "the hit point {:?} sits {:.4} of the way out of the box \
+                     it hit, so it is not on it",
+                    hit.point,
+                    furthest
+                );
+            }
+        }
     }
 
     #[test]

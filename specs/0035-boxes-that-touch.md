@@ -92,6 +92,30 @@ only, because the sweep has already answered its bounce and grip, per spec 0033.
 A block is not swept, so nothing has answered anything before this and its world
 contact carries restitution and friction like any other.
 
+## Walking a turned box, 2026-11-28
+
+`move_and_slide` and its sweep took `Aabb`, so a body could be moved against
+boxes that stand square and nothing else. xanadu's spec 0136 wants a
+building standing on curved ground, where a levelled structure is a turned
+box by definition, and asked for it.
+
+**In the box's own frame rather than in a second test.** `sweep_sphere` is a
+slab test whose length is almost all reasoning about resting contact, and a
+turned box needs every word of that. So `sweep_sphere_turned` decides
+nothing: the sphere and its movement go into the box's frame, where the box
+is square and is that function's problem, and what comes back is turned into
+the world again.
+
+**And one slide loop, not two.** The first build of this copied the loop out
+of `move_and_slide` and had already dropped its skin separation step, which
+is a page of reasoning about a body that starts in contact. Both now call
+one private `slide` and hand it the sweep they want, so what differs between
+them is which boxes are swept and nothing else.
+
+**A world with no turn in it costs a multiply by identity** and gives the
+same answer, which is what lets a list of walls go through without being
+sorted into turned and square first.
+
 ## Acceptance criteria
 
 - A box dropped flat lands on its face and stays level. — `physics::tests::a_box_lands_flat`
@@ -104,6 +128,7 @@ contact carries restitution and friction like any other.
 - A box resting on a box holds it up. — `physics::tests::a_box_stands_on_a_box`
 - A sphere against a box works, and a box against a sphere gives the same answer. — `physics::tests::a_sphere_and_a_box_agree_either_way`
 - A turned box is separated where a square one would not be. — `collision::tests::a_turned_box_is_separated_where_a_square_one_would_not_be`
+- Turning a scene, a body and its movement together turns the answer and changes nothing else, and an unturned world gives what it always gave. — `collision::tests::turning_the_world_turns_the_answer_and_nothing_else`
 - A face hanging over an edge only touches where it is held. — `collision::tests::a_face_hanging_over_an_edge_only_touches_where_it_is_held`
 - A sphere meets a box at the box's nearest point, and comes out the near side when its middle is inside. — `collision::tests::a_sphere_meets_a_box_on_its_nearest_point`
 - A wall is read as a box with no turn. — `collision::tests::a_wall_is_a_box_with_no_turn`
