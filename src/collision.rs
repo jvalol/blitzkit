@@ -487,6 +487,62 @@ fn nearest_face(box_: &Aabb, point: Vec3) -> Vec3 {
 ///
 /// It gives up after four surfaces, so a corner settles instead of ringing
 /// between two walls forever.
+/// How far a ray travels before it meets a box that can be turned, or
+/// `None` if it never does. Spec 0035, and xanadu's spec 0136.
+///
+/// **Because asking what is under your feet is not a sweep.** A body
+/// finding the ground asks a question about one line, not about a moving
+/// sphere, and on a square box that is `max.y` and nothing else. On a
+/// turned one the world vertical enters the top face somewhere that
+/// depends on the turn, so it wants a ray.
+///
+/// The same frame trick as the sweep beside it: into the box's own frame,
+/// where it is a slab test, and the distance that comes back is a distance
+/// either way because turning does not stretch anything.
+///
+/// A ray starting inside answers nought, which is the honest answer to
+/// "how far to the surface" and is what a body standing in the floor
+/// should hear.
+pub fn ray_turned(origin: Vec3, direction: Vec3, box_: &Obb) -> Option<f32> {
+    let into = box_.turn.inverse();
+    let from = into * (origin - box_.at);
+    let along = into * direction;
+
+    let mut near = f32::NEG_INFINITY;
+    let mut far = f32::INFINITY;
+
+    for n in 0..3 {
+        let half = box_.half[n];
+
+        if along[n].abs() < 1e-6 {
+            // parallel to this pair of faces, so it is in or out for the
+            // whole of the ray
+            if from[n].abs() > half {
+                return None;
+            }
+
+            continue;
+        }
+
+        let one = (-half - from[n]) / along[n];
+        let other = (half - from[n]) / along[n];
+        let (lower, upper) = if one < other {
+            (one, other)
+        } else {
+            (other, one)
+        };
+
+        near = near.max(lower);
+        far = far.min(upper);
+
+        if near > far {
+            return None;
+        }
+    }
+
+    (far >= 0.0).then(|| near.max(0.0))
+}
+
 /// The same sweep against a box that can be turned. Spec 0035, and
 /// xanadu's spec 0136, which is what asked for it.
 ///
@@ -1077,6 +1133,71 @@ mod tests {
         let met = obbs_meet(&along_x, &along_z).expect("they overlap");
         assert!((met.normal - Vec3::Y).length() < 1e-4, "{}", met.normal);
         assert!((met.depth - 0.1).abs() < 1e-4, "{}", met.depth);
+    }
+
+    /// Spec 0035 and xanadu's 0136: a ray finds a turned box where the
+    /// box is.
+    ///
+    /// **Why a ray and not the sweep beside it.** A body finding the
+    /// ground asks about one line, not about a moving sphere. On a square
+    /// box that question is `max.y`; on a turned one the world vertical
+    /// enters the top face somewhere the turn decides.
+    ///
+    /// Held by invariance for the same reason the sweep is: turning the
+    /// box and the ray together must not move the distance, and nothing
+    /// short of a correct frame does that. The misses and the ray that
+    /// starts inside are the two edges a slab test gets wrong on its own.
+    #[test]
+    fn a_ray_finds_a_turned_box_where_the_box_is() {
+        let box_ = Obb::new(vec3(0.0, -1.0, 0.0), Quat::IDENTITY, vec3(4.0, 1.0, 4.0));
+        let from = vec3(0.3, 5.0, -0.7);
+        let down = Vec3::NEG_Y;
+
+        let straight = ray_turned(from, down, &box_).expect("the ray missed a box under it");
+
+        assert!(
+            (straight - 5.0).abs() < 1e-4,
+            "the top of the box is at nought and the ray fell {:.4} from 5.0",
+            straight
+        );
+
+        for turn in [
+            Quat::from_rotation_y(0.9),
+            Quat::from_rotation_x(0.35),
+            Quat::from_euler(glam::EulerRot::XYZ, 0.2, 0.6, -0.4),
+        ] {
+            let elsewhere = Obb::new(turn * box_.at, turn * box_.turn, box_.half);
+            let also = ray_turned(turn * from, turn * down, &elsewhere)
+                .expect("the ray missed the box it had just turned with");
+
+            assert!(
+                (also - straight).abs() < 1e-3,
+                "turned by {:?} the ray travels {:.4} against {:.4} standing \
+                 still",
+                turn,
+                also,
+                straight
+            );
+        }
+
+        // and the two edges
+        assert!(
+            ray_turned(vec3(40.0, 5.0, 0.0), down, &box_).is_none(),
+            "a ray well to the side of the box still found it"
+        );
+        assert!(
+            ray_turned(from, Vec3::Y, &box_).is_none(),
+            "a ray pointing away from the box found it behind itself"
+        );
+
+        let inside = ray_turned(vec3(0.0, -1.0, 0.0), down, &box_);
+
+        assert_eq!(
+            inside,
+            Some(0.0),
+            "a ray starting in the middle of the box answered {:?}",
+            inside
+        );
     }
 
     /// Spec 0035 and xanadu's 0136: turning the whole world turns the

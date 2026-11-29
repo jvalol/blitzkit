@@ -116,6 +116,12 @@ them is which boxes are swept and nothing else.
 same answer, which is what lets a list of walls go through without being
 sorted into turned and square first.
 
+**And a ray, because asking what is under your feet is not a sweep.** A body
+finding the ground asks about one line. On a square box that is `max.y` and
+nothing else; on a turned one the world vertical enters the top face
+somewhere the turn decides. `ray_turned` is the same frame trick, and it is
+what xanadu's walk will stand on.
+
 ## Acceptance criteria
 
 - A box dropped flat lands on its face and stays level. — `physics::tests::a_box_lands_flat`
@@ -129,6 +135,7 @@ sorted into turned and square first.
 - A sphere against a box works, and a box against a sphere gives the same answer. — `physics::tests::a_sphere_and_a_box_agree_either_way`
 - A turned box is separated where a square one would not be. — `collision::tests::a_turned_box_is_separated_where_a_square_one_would_not_be`
 - Turning a scene, a body and its movement together turns the answer and changes nothing else, and an unturned world gives what it always gave. — `collision::tests::turning_the_world_turns_the_answer_and_nothing_else`
+- A ray finds a turned box where the box is, misses when it should, and answers nought from inside. — `collision::tests::a_ray_finds_a_turned_box_where_the_box_is`
 - A face hanging over an edge only touches where it is held. — `collision::tests::a_face_hanging_over_an_edge_only_touches_where_it_is_held`
 - A sphere meets a box at the box's nearest point, and comes out the near side when its middle is inside. — `collision::tests::a_sphere_meets_a_box_on_its_nearest_point`
 - A wall is read as a box with no turn. — `collision::tests::a_wall_is_a_box_with_no_turn`
