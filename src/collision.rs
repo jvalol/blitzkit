@@ -738,6 +738,27 @@ impl Obb {
             }
     }
 
+    /// The smallest upright box that holds it. Spec 0035, and xanadu's
+    /// spec 0136.
+    ///
+    /// **For filtering and never for deciding.** A turned box's upright
+    /// bounds are bigger than the box, so what this answers is "could this
+    /// possibly be in the way", which is the right question for thinning a
+    /// list before the real test runs and the wrong one for standing on.
+    /// xanadu's walk asks it to find which of a room's boxes are tall
+    /// enough to stop you, then sweeps the ones that are.
+    ///
+    /// An unturned box gives itself back.
+    pub fn bounds(&self) -> Aabb {
+        let reach = Vec3::new(
+            self.reach_along(Vec3::X),
+            self.reach_along(Vec3::Y),
+            self.reach_along(Vec3::Z),
+        );
+
+        Aabb::new(self.at - reach, self.at + reach)
+    }
+
     /// How far it reaches from its middle along a direction, which is the
     /// shadow it casts on that line.
     fn reach_along(&self, way: Vec3) -> f32 {
@@ -1133,6 +1154,74 @@ mod tests {
         let met = obbs_meet(&along_x, &along_z).expect("they overlap");
         assert!((met.normal - Vec3::Y).length() < 1e-4, "{}", met.normal);
         assert!((met.depth - 0.1).abs() < 1e-4, "{}", met.depth);
+    }
+
+    /// Spec 0035: the upright bounds of a turned box hold it and nothing
+    /// much more.
+    ///
+    /// **Both halves.** Too small and a filter built on it drops boxes
+    /// that were in the way, which is a body walking through a wall. Too
+    /// large and it stops being a filter. An unturned box has to give
+    /// itself back exactly, since that is the case every room in the
+    /// building is today.
+    #[test]
+    fn the_upright_bounds_of_a_turned_box_hold_it() {
+        let square = Aabb::from_center_size(vec3(1.0, 2.0, -3.0), vec3(2.0, 4.0, 6.0));
+        let back = Obb::from_aabb(&square).bounds();
+
+        assert!(
+            back.min.distance(square.min) < 1e-5 && back.max.distance(square.max) < 1e-5,
+            "an unturned box came back as {:?} rather than itself",
+            back
+        );
+
+        // a cube turned 45 degrees about y reaches sqrt(2) along x and z
+        // and is unchanged in height
+        let half = 1.0f32;
+        let turned = Obb::new(
+            Vec3::ZERO,
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
+            Vec3::splat(half),
+        );
+        let held = turned.bounds();
+        let root_two = half * std::f32::consts::SQRT_2;
+
+        assert!(
+            (held.max.x - root_two).abs() < 1e-4 && (held.max.z - root_two).abs() < 1e-4,
+            "a cube turned 45 degrees reaches {:?}, not root two",
+            held.max
+        );
+        assert!(
+            (held.max.y - half).abs() < 1e-5,
+            "turning about y changed the height to {:.4}",
+            held.max.y
+        );
+
+        // and whatever the turn, every corner of the box is inside them
+        for turn in [
+            Quat::from_rotation_x(0.6),
+            Quat::from_euler(glam::EulerRot::XYZ, 0.3, -0.8, 1.2),
+        ] {
+            let box_ = Obb::new(vec3(2.0, -1.0, 0.5), turn, vec3(1.5, 0.5, 3.0));
+            let held = box_.bounds();
+
+            for corner in 0..8 {
+                let mut at = box_.at;
+
+                for n in 0..3 {
+                    let way = if corner & (1 << n) == 0 { -1.0 } else { 1.0 };
+
+                    at += box_.axis(n) * box_.half[n] * way;
+                }
+
+                assert!(
+                    at.cmpge(held.min - 1e-4).all() && at.cmple(held.max + 1e-4).all(),
+                    "a corner at {:?} is outside the bounds {:?}",
+                    at,
+                    held
+                );
+            }
+        }
     }
 
     /// Spec 0035 and xanadu's 0136: a ray finds a turned box where the
