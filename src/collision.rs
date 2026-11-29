@@ -558,6 +558,21 @@ pub fn ray_turned(origin: Vec3, direction: Vec3, box_: &Obb) -> Option<f32> {
 /// gives the same answer, which is what lets a world of walls go through
 /// here without being split into turned and unturned first.
 pub fn sweep_sphere_turned(sphere: &Sphere, movement: Vec3, box_: &Obb) -> Option<Hit> {
+    // **A box with no turn in it takes the old path exactly.** Going
+    // through the frame and back is two quaternion multiplies by identity,
+    // which is not the identity on floats: the answer moves in the last
+    // bits, and xanadu's step is a threshold, so a hair of difference
+    // moves which frame a body climbs on and a centimetre of its walk.
+    // Every room in every game on this engine is square today, so that is
+    // the whole world paying a perturbation for a feature none of it uses.
+    if box_.turn == Quat::IDENTITY {
+        return sweep_sphere(
+            sphere,
+            movement,
+            &Aabb::new(box_.at - box_.half, box_.at + box_.half),
+        );
+    }
+
     let into = box_.turn.inverse();
     let here = Sphere::new(into * (sphere.center - box_.at), sphere.radius);
     let along = into * movement;
@@ -1322,11 +1337,17 @@ mod tests {
         let unturned: Vec<Obb> = scene.iter().map(Obb::from_aabb).collect();
         let same = move_and_slide_turned(Sphere::new(from, radius), push, dt, &unturned);
 
-        assert!(
-            same.distance(plain) < 1e-5,
+        // **To the last bit, and not to a tolerance.** This was 1e-5 when
+        // it went in, which is a tolerance that looks harmless and is not:
+        // xanadu's step is a threshold, so a difference in the last bits
+        // moves which frame a body climbs on and a centimetre of where it
+        // ends up, and one of that game's tour tests caught it where this
+        // one let it through. What makes it exact is the identity turn
+        // taking the old path whole, so this is also the guard on that.
+        assert_eq!(
+            same, plain,
             "an unturned world gives {:?} the old way and {:?} the new",
-            plain,
-            same
+            plain, same
         );
 
         // and it has to be a real slide rather than a body that went
