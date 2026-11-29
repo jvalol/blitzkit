@@ -137,6 +137,7 @@ what xanadu's walk will stand on.
 - Turning a scene, a body and its movement together turns the answer and changes nothing else, and an unturned world gives what it always gave. — `collision::tests::turning_the_world_turns_the_answer_and_nothing_else`
 - A ray finds a turned box where the box is, misses when it should, and answers nought from inside. — `collision::tests::a_ray_finds_a_turned_box_where_the_box_is`
 - The upright bounds of a turned box hold every corner of it, and an unturned one gives itself back. — `collision::tests::the_upright_bounds_of_a_turned_box_hold_it`
+- A point is inside a turned box only where the box is, and an unturned one answers what its `Aabb` answers. — `collision::tests::a_point_is_in_a_turned_box_only_where_the_box_is`
 - A face hanging over an edge only touches where it is held. — `collision::tests::a_face_hanging_over_an_edge_only_touches_where_it_is_held`
 - A sphere meets a box at the box's nearest point, and comes out the near side when its middle is inside. — `collision::tests::a_sphere_meets_a_box_on_its_nearest_point`
 - A wall is read as a box with no turn. — `collision::tests::a_wall_is_a_box_with_no_turn`

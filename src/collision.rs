@@ -722,7 +722,7 @@ fn slide(
 ///
 /// The static world is made of `Aabb`s, read as these with no rotation, so a
 /// block against a wall and a block against a block are the same test.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Obb {
     pub at: Vec3,
     pub turn: Quat,
@@ -753,8 +753,21 @@ impl Obb {
             }
     }
 
-    /// The smallest upright box that holds it. Spec 0035, and xanadu's
-    /// spec 0136.
+    /// Whether a point is inside it. Spec 0035, and xanadu's spec 0136.
+    ///
+    /// **The real test and not the bounds.** `Aabb::contains_point` next
+    /// door is four comparisons; this is the same four asked in the box's
+    /// own frame, which is the only place a turned box is square. Asked of
+    /// the bounds instead it says yes in the corners a turned box does not
+    /// reach, which for a leaning trunk is most of them.
+    pub fn contains_point(&self, point: Vec3) -> bool {
+        let here = self.turn.inverse() * (point - self.at);
+
+        (0..3).all(|n| here[n].abs() <= self.half[n])
+    }
+
+    /// The smallest upright box that holds it. Spec 0035, and the arcade's
+    /// own curved ground is what asked for it.
     ///
     /// **For filtering and never for deciding.** A turned box's upright
     /// bounds are bigger than the box, so what this answers is "could this
@@ -1169,6 +1182,60 @@ mod tests {
         let met = obbs_meet(&along_x, &along_z).expect("they overlap");
         assert!((met.normal - Vec3::Y).length() < 1e-4, "{}", met.normal);
         assert!((met.depth - 0.1).abs() < 1e-4, "{}", met.depth);
+    }
+
+    /// Spec 0035: a point is inside a turned box when it is inside the
+    /// box, not when it is inside the bounds.
+    ///
+    /// **The corners are the whole of it.** A cube turned 45 degrees
+    /// reaches root two along x, so its bounds hold a corner that the cube
+    /// itself is nowhere near. A test that asked the bounds would say the
+    /// body is standing on a tree it is a metre clear of.
+    #[test]
+    fn a_point_is_in_a_turned_box_only_where_the_box_is() {
+        let half = 1.0f32;
+        let turned = Obb::new(
+            Vec3::ZERO,
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
+            Vec3::splat(half),
+        );
+
+        assert!(
+            turned.contains_point(Vec3::ZERO),
+            "its own middle is outside it"
+        );
+
+        // the bounds reach root two along x and the cube does not
+        let corner = vec3(half * 1.3, 0.0, half * 1.3);
+
+        assert!(
+            turned.bounds().contains_point(corner),
+            "the bounds do not hold {:?}, so this proves nothing",
+            corner
+        );
+        assert!(
+            !turned.contains_point(corner),
+            "{:?} is in the bounds and not in the box, and the box said yes",
+            corner
+        );
+
+        // and an unturned box answers what an Aabb answers
+        let square = Aabb::from_center_size(vec3(1.0, -2.0, 3.0), vec3(2.0, 1.0, 4.0));
+        let read = Obb::from_aabb(&square);
+
+        for point in [
+            vec3(1.0, -2.0, 3.0),
+            vec3(1.9, -2.0, 3.0),
+            vec3(2.5, -2.0, 3.0),
+            vec3(1.0, -1.4, 3.0),
+        ] {
+            assert_eq!(
+                read.contains_point(point),
+                square.contains_point(point),
+                "an unturned box and the Aabb it came from disagree about {:?}",
+                point
+            );
+        }
     }
 
     /// Spec 0035: the upright bounds of a turned box hold it and nothing
