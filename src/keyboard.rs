@@ -45,6 +45,14 @@ impl KeyboardKey {
             "enter" | "return" => Self::Return,
             "tab" => Self::Tab,
             "shift" => Self::LShift,
+            // **Written down because something wanted one**, which is what
+            // the note above says this list waits for: xanadu binds these
+            // two to the size of its help and a replay could not press
+            // them. Both spellings of each, since the key has the plus
+            // printed on it and a script is typed by a person who may write
+            // either.
+            "=" | "+" | "equals" | "plus" => Self::Equals,
+            "-" | "minus" => Self::Minus,
             _ => return None,
         })
     }
@@ -535,6 +543,12 @@ mod tests {
         assert_eq!(KeyboardKey::named("Q"), Some(KeyboardKey::Q));
         assert_eq!(KeyboardKey::named("7"), Some(KeyboardKey::Key7));
         assert_eq!(KeyboardKey::named("return"), KeyboardKey::named("enter"));
+        // the pair a replay needs to work xanadu's help, by either spelling
+        assert_eq!(KeyboardKey::named("="), Some(KeyboardKey::Equals));
+        assert_eq!(KeyboardKey::named("+"), KeyboardKey::named("equals"));
+        assert_eq!(KeyboardKey::named("plus"), KeyboardKey::named("="));
+        assert_eq!(KeyboardKey::named("-"), Some(KeyboardKey::Minus));
+        assert_eq!(KeyboardKey::named("minus"), KeyboardKey::named("-"));
 
         // every letter, because an off-by-one in the table would only show
         // at one end of it
