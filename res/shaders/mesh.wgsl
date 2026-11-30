@@ -155,15 +155,17 @@ const CONTACT_START_PER_UNIT: f32 = 0.004;
 const CONTACT_START_MOST: f32 = 0.4;
 const CONTACT_PHASE: f32 = 0.5;
 
-// What the depth buffer holds, as a distance from the camera. Matches
-// contact::linear_depth in Rust.
+// What the depth buffer holds, as a distance from the camera. Spec 0117 has
+// the near plane at one and the far at nought, so the sum adds the near plane
+// where it used to take the depth off the far. Matches contact::linear_depth
+// in Rust.
 fn linear_depth(clip_depth: f32, near: f32, far: f32) -> f32 {
     let span = far - near;
     if abs(span) < 1e-9 {
         return near;
     }
 
-    return near * far / (far - clip_depth * span);
+    return near * far / (near + clip_depth * span);
 }
 
 // A short march towards the light through the depth buffer, for the range the

@@ -33,6 +33,15 @@ use std::collections::HashMap;
 /// resolves at thirteen metres, which suited its hall by accident.
 pub const SAME: f32 = 1e-4;
 
+/// How wide a bucket the ranking sorts gaps into, as a share of the widest
+/// gap the camera can blur.
+///
+/// A tenth, so the ten steps between one plane and a gap too wide to fight
+/// are told apart and nothing finer is. Written as a share because the thing
+/// it is a share of moves with the camera, which is the whole argument
+/// [`SAME`]'s own note makes against being that number.
+const BUCKETS: f32 = 0.1;
+
 /// The smallest patch worth reporting, in square metres. Ten centimetres
 /// square. Two boxes that merely graze each other share a sliver, and a list
 /// of slivers buries the one line that matters.
@@ -328,12 +337,23 @@ impl Fights {
 
         let mut fights: Vec<Fight> = widest.into_values().collect();
         // nearest to one plane first and then biggest, since a pair in one
-        // plane fights wherever you stand and a pair a third of a millimetre
-        // apart only fights from the far end of a long room. Bucketed by a
-        // tenth of a millimetre rather than compared outright, so a hair of
-        // difference in the gap does not outrank a patch ten times the size.
-        // Stable, so two runs of a frame read the same.
-        let bucket = |fight: &Fight| (fight.gap / SAME) as u32;
+        // plane fights wherever you stand and a pair barely apart only fights
+        // from the far end of a long room. Bucketed rather than compared
+        // outright, so a hair of difference in the gap does not outrank a
+        // patch ten times the size. Stable, so two runs of a frame read the
+        // same.
+        //
+        // **A share of what this camera can blur, and not a fixed width.**
+        // This was `SAME`, a tenth of a millimetre, which is a geometry
+        // tolerance doing a second job: `SAME` says whether two numbers are
+        // one place and this says whether two gaps are worth telling apart,
+        // and the two have no reason to agree. They came apart at spec 0117,
+        // which took what the buffer blurs down to microns: every gap that
+        // can fight at all now falls inside one bucket a tenth of a
+        // millimetre wide, so the bucket stopped sorting anything and a big
+        // pair two microns apart outranked a small pair in one plane.
+        let span = (depth.widest() * BUCKETS).max(f32::MIN_POSITIVE);
+        let bucket = |fight: &Fight| (fight.gap / span) as u32;
 
         fights.sort_by(|one, two| {
             bucket(one)
@@ -737,20 +757,25 @@ mod tests {
         ]
     }
 
-    /// Spec 0048: a pair a hair apart fights from far enough back and not from
-    /// nearer, so whether it is worth a line depends on the room it is in.
+    /// Spec 0048: a pair barely apart fights from far enough back and not
+    /// from nearer, so whether it is worth a line depends on the room it is
+    /// in. The old tolerance was one number in metres, which is to say it was
+    /// right at one distance.
     ///
-    /// Three tenths of a millimetre is nothing at arm's length and is half of
-    /// what this camera can resolve at thirty metres. The old tolerance was one
-    /// number in metres, which is to say it was right at one distance.
+    /// **Two microns, where this was three tenths of a millimetre.** Spec
+    /// 0117 reversed the depth and took a hundred and fifty times off what
+    /// this camera blurs, so the gap that fights across a room is now finer
+    /// than anything in a building. That is the change working rather than
+    /// the test going soft: the shape of it, a fault at sixty metres and none
+    /// at eight, is the same shape at the new size.
     #[test]
-    fn a_hair_apart_is_a_fault_in_a_long_room_and_not_in_a_short_one() {
-        let gap = 3e-4;
+    fn two_microns_apart_is_a_fault_in_a_long_room_and_not_in_a_short_one() {
+        let gap = 2e-6;
         let fights_past = CAMERA.fights_past(gap);
 
         assert!(
-            (fights_past - 22.4).abs() < 0.5,
-            "three tenths of a millimetre should fight past about 22 metres, not {:.1}",
+            (fights_past - 21.3).abs() < 0.5,
+            "two microns should fight past about 21 metres, not {:.1}",
             fights_past
         );
 
@@ -801,7 +826,7 @@ mod tests {
         );
 
         // and one eight metres long does not: the far corner is fourteen
-        // metres from the patch and it takes twenty two
+        // metres from the patch and it takes twenty one
         let (every, kept) = filled(8.0);
 
         assert!(
@@ -835,14 +860,15 @@ mod tests {
         );
     }
 
-    /// Spec 0048: one plane sorts above a hair apart, whatever the sizes.
+    /// Spec 0048: one plane sorts above a pair that is merely close,
+    /// whatever the sizes.
     ///
-    /// A pair in one plane fights wherever you stand. A pair a hair apart
-    /// fights from the far end of a long room, and that is the second thing to
-    /// go and look at however big it is.
+    /// A pair in one plane fights wherever you stand. A pair two microns
+    /// apart fights from the far end of a long room, and that is the second
+    /// thing to go and look at however big it is.
     #[test]
-    fn one_plane_sorts_above_a_hair_apart() {
-        let mut boxes = a_room(20.0, 4e-4);
+    fn one_plane_sorts_above_a_pair_that_only_just_fights() {
+        let mut boxes = a_room(20.0, 2e-6);
 
         // and a second pair, in one plane and a tenth the size
         boxes.push(Aabb {
@@ -860,8 +886,8 @@ mod tests {
         assert_eq!(
             report.fights[0].gap,
             0.0,
-            "the pair in one plane came second, behind one {:.2} mm apart",
-            report.fights[0].gap * 1000.0
+            "the pair in one plane came second, behind one {:.2} microns apart",
+            report.fights[0].gap * 1e6
         );
         assert!(
             report.fights[0].area() < report.fights[1].area(),

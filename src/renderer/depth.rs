@@ -4,7 +4,19 @@
 //! checked without a GPU; the texture itself needs a device.
 
 /// Depth only, 32 bit float. No stencil, because nothing here uses one.
+///
+/// A float and not a norm, which is the half of spec 0117 that is usually the
+/// obstacle and was already true here: the reversal only buys anything in a
+/// buffer whose steps get finer as the value does.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// What the scene's depth is cleared to at the start of a frame.
+///
+/// Nought, because spec 0117 puts the far plane there. Written here beside
+/// [`state`], since a clear that disagrees with the compare is a frame in
+/// which nothing passes the test or everything does, and the two have to be
+/// read together to see it.
+pub const CLEAR: f32 = 0.0;
 
 /// How many samples a pixel may be worked out from, best first.
 ///
@@ -93,7 +105,7 @@ pub fn state() -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format: FORMAT,
         depth_write_enabled: Some(true),
-        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
         stencil: wgpu::StencilState::default(),
         bias: wgpu::DepthBiasState::default(),
     }
@@ -184,30 +196,51 @@ mod tests {
         far: 100.0,
     };
 
-    /// Spec 0048: four times as far is sixteen times as coarse.
+    /// Spec 0117: four times as far is four times as coarse, where it used
+    /// to be sixteen times. That is the whole of what the reversal bought.
+    ///
+    /// Measured against a far plane distant enough that the other half of
+    /// `resolves_at` is not pulling on it, since the second assertion is
+    /// about that half and the first would be reading both at once.
     #[test]
-    fn what_the_buffer_resolves_grows_with_the_square_of_the_distance() {
-        let near = CAMERA.resolves_at(5.0);
-        let far = CAMERA.resolves_at(20.0);
+    fn what_the_buffer_resolves_grows_with_the_distance_and_not_its_square() {
+        let long = Depth {
+            near: 0.1,
+            far: 10_000.0,
+        };
+        let near = long.resolves_at(5.0);
+        let far = long.resolves_at(20.0);
 
         assert!(
-            (far / near - 16.0).abs() < 0.01,
-            "five metres resolves {:.6} and twenty resolves {:.6}, a ratio of {:.2}",
+            (far / near - 4.0).abs() < 0.01,
+            "five metres resolves {:.9} and twenty resolves {:.9}, a ratio of {:.2}",
             near,
             far,
             far / near
         );
+
+        // and it comes back in again on the way to the far plane, because the
+        // depth being stored is heading for nought
+        assert!(
+            CAMERA.resolves_at(90.0) < CAMERA.resolves_at(50.0),
+            "ninety metres out of a hundred resolved {:.9}, which is no finer \
+             than the fifty it peaks at",
+            CAMERA.resolves_at(90.0)
+        );
     }
 
-    /// And the numbers themselves, because a law with the wrong constant in it
+    /// And the number itself, because a law with the wrong constant in it
     /// still obeys the law.
+    ///
+    /// A seventh of a millimetre before spec 0117 and a sixth of a thousandth
+    /// of one after it, which is the hundredfold this was done for.
     #[test]
-    fn the_buffer_resolves_a_seventh_of_a_millimetre_across_the_hall() {
+    fn the_buffer_resolves_under_two_microns_across_the_hall() {
         let across = CAMERA.resolves_at(16.6);
 
         assert!(
-            (across - 1.64e-4).abs() < 1e-5,
-            "across the hall it resolves {:.6} metres, not about 0.000164",
+            (across - 1.65e-6).abs() < 1e-7,
+            "across the hall it resolves {:.9} metres, not about 0.00000165",
             across
         );
     }
@@ -238,28 +271,38 @@ mod tests {
     }
 
     /// Past the widest gap there is nothing to compare, and the widest gap is
-    /// the one that only fights at the far plane.
+    /// the one that only fights half way to the far plane.
+    ///
+    /// Half way and not at the far plane, per spec 0117: that is where
+    /// `resolves_at` peaks now, and a gap that only just fights fights there
+    /// and nowhere else.
     #[test]
-    fn the_widest_gap_that_fights_is_the_one_at_the_far_plane() {
+    fn the_widest_gap_that_fights_is_the_one_half_way_out() {
         let widest = CAMERA.widest();
 
         assert!(
-            (CAMERA.fights_past(widest) - CAMERA.far).abs() < 0.5,
-            "the widest gap of {:.6} fights past {:.1}, not {:.1}",
+            (CAMERA.fights_past(widest) - CAMERA.far * 0.5).abs() < 0.5,
+            "the widest gap of {:.9} fights past {:.1}, not {:.1}",
             widest,
             CAMERA.fights_past(widest),
-            CAMERA.far
+            CAMERA.far * 0.5
         );
 
-        // and a hair wider than that is out of range altogether
+        // and a hair wider than that never fights anywhere
         assert!(
-            CAMERA.fights_past(widest * 1.5) > CAMERA.far,
-            "a gap half again as wide still fights inside the far plane"
+            CAMERA.fights_past(widest * 1.5).is_infinite(),
+            "a gap half again as wide still fights somewhere, at {:.1}",
+            CAMERA.fights_past(widest * 1.5)
         );
     }
 
-    /// A camera with nothing between its planes gives numbers rather than
-    /// infinities, because a game is allowed to set a silly one.
+    /// A camera with nothing between its planes answers rather than giving a
+    /// NaN, because a game is allowed to set a silly one.
+    ///
+    /// It used to have to answer finitely. Since spec 0117 an infinity is an
+    /// answer and not a failure: it is what `fights_past` says of a gap that
+    /// never fights anywhere, and a camera with no range in it resolves
+    /// nothing, so every gap is one of those.
     #[test]
     fn a_camera_with_no_depth_at_all_still_answers() {
         let flat = Depth {
@@ -268,9 +311,13 @@ mod tests {
         };
 
         assert!(
-            flat.resolves_at(10.0).is_finite() && flat.fights_past(1e-4).is_finite(),
-            "a camera with no range gave {:?} and {:?}",
-            flat.resolves_at(10.0),
+            flat.resolves_at(10.0).is_finite(),
+            "a camera with no range resolved {:?}",
+            flat.resolves_at(10.0)
+        );
+        assert!(
+            !flat.fights_past(1e-4).is_nan(),
+            "a camera with no range gave {:?}",
             flat.fights_past(1e-4)
         );
     }
@@ -372,7 +419,23 @@ mod tests {
 
         assert_eq!(state.format, FORMAT);
         assert_eq!(state.depth_write_enabled, Some(true));
-        assert_eq!(state.depth_compare, Some(wgpu::CompareFunction::LessEqual));
+        assert_eq!(
+            state.depth_compare,
+            Some(wgpu::CompareFunction::GreaterEqual)
+        );
+    }
+
+    /// Spec 0117: the clear and the compare are one decision, and a pair that
+    /// disagrees is a frame where nothing passes the test or everything does.
+    #[test]
+    fn what_the_buffer_is_cleared_to_is_the_far_plane() {
+        assert_eq!(CLEAR, 0.0);
+        assert_eq!(
+            state().depth_compare,
+            Some(wgpu::CompareFunction::GreaterEqual),
+            "cleared to the far plane and keeping the nearer of two is \
+             keeping the greater, so these two have to be read together"
+        );
     }
 
     #[test]
@@ -448,14 +511,22 @@ mod tests {
     }
 }
 
-/// The step between two neighbouring values in the depth buffer.
+/// The step between two neighbouring values in the depth buffer, as a share
+/// of the value held.
 ///
-/// [`FORMAT`] holds a float in nought to one, and this engine's projection puts
-/// the near plane at nought and the far plane at one, per `Camera`. Past a fifth
-/// of a metre from the eye the stored value is between a half and one, where
-/// float32 steps by two to the minus twenty fourth and nowhere else, so one
-/// constant covers everything anybody will ever look at.
-pub const ULP: f32 = 1.0 / (1u32 << 24) as f32;
+/// [`FORMAT`] holds a float in nought to one, and spec 0117 puts the near
+/// plane at one and the far plane at nought. That is the whole of why this is
+/// a share rather than an amount. Under the old way round, a long view spent
+/// nearly all of itself crowded against one, where float32 steps by two to
+/// the minus twenty fourth and nowhere else, so one constant in depth covered
+/// everything. Reversed, the crowd sits against nought instead, where a float
+/// has an exponent to spend and the step shrinks with the value.
+///
+/// Two to the minus twenty third, which is the step for a value just over a
+/// power of two, and not the minus twenty fourth, which is the step just
+/// under one. Taking the coarser of the two is the right way round: it says a
+/// gap fights sooner than it really does rather than later.
+pub const ULP: f32 = 1.0 / (1u32 << 23) as f32;
 
 /// What the depth buffer can and cannot tell apart, which is a question about
 /// how far away the surfaces are. See spec 0048.
@@ -484,34 +555,62 @@ impl Depth {
 
     /// How fine a gap the buffer still separates at `z` metres from the eye.
     ///
-    /// The projection maps a view depth to `far * (z - near) / (z * (far -
-    /// near))`, whose slope is `near * far / ((far - near) * z * z)`. One step
-    /// of the stored float divided by that slope is the gap on the ground.
+    /// The reversed projection maps a view depth to `near * (far - z) / (z *
+    /// (far - near))`, whose slope is `near * far / ((far - near) * z * z)`.
+    /// The stored float's own step is [`ULP`] of the value it holds, and that
+    /// divided by the slope comes out as `ULP * z * (1 - z / far)`: the near
+    /// plane cancels away entirely, and the distance enters once where it
+    /// used to enter twice.
+    ///
+    /// **It does not only rise.** The buffer is at its coarsest half way to
+    /// the far plane and gets finer again past that, because the depth it is
+    /// storing is on its way to nought. Nothing beyond the far plane is
+    /// drawn, so that end is clamped rather than allowed to go negative.
     pub fn resolves_at(&self, z: f32) -> f32 {
-        let span = (self.far - self.near).max(f32::EPSILON);
-        let scale = (self.near * self.far).max(f32::EPSILON);
+        let far = self.far.max(f32::EPSILON);
 
-        ULP * span * z * z / scale
+        (ULP * z * (1.0 - z / far)).max(0.0)
     }
 
-    /// How far from the eye two surfaces `gap` apart stop being separable, so
-    /// that from there onward they fight.
+    /// How far from the eye two surfaces `gap` apart stop being separable.
+    ///
+    /// The nearer of the two distances where [`resolves_at`] meets the gap,
+    /// because what a caller wants to know is where it first goes wrong. They
+    /// come apart again past the far side of that band, which is something
+    /// this could not say before the reversal, since there was no far side.
     ///
     /// Nought for a gap of nought: faces in one plane fight wherever you stand,
-    /// which is why that is the one case needing no distance at all.
+    /// which is why that is the one case needing no distance at all. Infinite
+    /// for a gap wider than [`widest`], which never fights at any distance.
+    ///
+    /// [`resolves_at`]: Depth::resolves_at
+    /// [`widest`]: Depth::widest
     pub fn fights_past(&self, gap: f32) -> f32 {
-        let span = (self.far - self.near).max(f32::EPSILON);
-        let scale = self.near * self.far;
+        let gap = gap.max(0.0);
 
-        (gap.max(0.0) * scale / (ULP * span)).sqrt()
+        if gap <= 0.0 {
+            return 0.0;
+        }
+
+        let under = 1.0 - gap / self.widest().max(f32::EPSILON);
+
+        if under < 0.0 {
+            return f32::INFINITY;
+        }
+
+        self.far * 0.5 * (1.0 - under.sqrt())
     }
 
-    /// The widest gap that can fight anywhere this side of the far plane.
+    /// The widest gap that can fight at any distance at all.
     ///
-    /// Anything further apart than this is two surfaces, everywhere, and not
-    /// worth comparing.
+    /// Read off [`resolves_at`] at its peak rather than written out, so the
+    /// two cannot come apart: half way to the far plane is where the buffer
+    /// is coarsest. Anything wider than this is two surfaces wherever you
+    /// stand and is not worth comparing.
+    ///
+    /// [`resolves_at`]: Depth::resolves_at
     pub fn widest(&self) -> f32 {
-        self.resolves_at(self.far)
+        self.resolves_at(self.far * 0.5)
     }
 }
 

@@ -98,6 +98,11 @@ pub fn start_at(distance: f32) -> f32 {
 /// here is in world units, so both sides of the comparison come through this
 /// first.
 ///
+/// Spec 0117 reverses the depth, so the stored value is `near * (far - z) /
+/// (z * (far - near))` and turning it back around gives `near * far / (near +
+/// d * span)`. One term away from what it was, which is why the two copies of
+/// it carry this note: a sign here is not a thing anybody reads twice.
+///
 /// Matches `linear_depth` in `mesh.wgsl`. Keep the two in step.
 pub fn linear_depth(clip_depth: f32, near: f32, far: f32) -> f32 {
     let span = far - near;
@@ -106,7 +111,7 @@ pub fn linear_depth(clip_depth: f32, near: f32, far: f32) -> f32 {
         return near;
     }
 
-    near * far / (far - clip_depth * span)
+    near * far / (near + clip_depth * span)
 }
 
 /// The sun, and spec 0022's lamps.
@@ -369,10 +374,12 @@ mod tests {
         assert_eq!(factor(true, 5.0, |_| Some((5.0, 5.05))), 0.0);
     }
 
+    /// Spec 0117: one is the near plane and nought the far, which is the way
+    /// round the reversal left them.
     #[test]
     fn the_ends_of_the_buffer_are_the_planes_of_the_camera() {
-        assert!((linear_depth(0.0, 0.1, 100.0) - 0.1).abs() < 1e-4);
-        assert!((linear_depth(1.0, 0.1, 100.0) - 100.0).abs() < 1e-2);
+        assert!((linear_depth(1.0, 0.1, 100.0) - 0.1).abs() < 1e-4);
+        assert!((linear_depth(0.0, 0.1, 100.0) - 100.0).abs() < 1e-2);
     }
 
     #[test]

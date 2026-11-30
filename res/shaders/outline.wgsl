@@ -30,13 +30,17 @@ struct VertexOutput {
 //
 // Scaled by w, so it is the same shift in normalised device coordinates
 // wherever the edge is, rather than a shift that vanishes with distance.
+//
+// Added and not taken off: spec 0117 puts the near plane at one, so toward
+// the camera is up. Reversing the depth and leaving this alone would push
+// every outline behind the wall it traces.
 const TOWARD: f32 = 0.0002;
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     out.clip_position = uniforms.view_projection * vec4<f32>(in.position, 1.0);
-    out.clip_position.z -= TOWARD * out.clip_position.w;
+    out.clip_position.z += TOWARD * out.clip_position.w;
     out.color = in.color;
 
     return out;

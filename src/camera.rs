@@ -42,9 +42,12 @@ impl Frustum {
         let row = |n: usize| Vec4::new(m[0][n], m[1][n], m[2][n], m[3][n]);
         let (w, x, y, z) = (row(3), row(0), row(1), row(2));
 
-        // near is z alone and not w + z, because this projection puts depth
-        // nought at the near plane rather than minus one. Spec 0008.
-        let sides = [w + x, w - x, w + y, w - y, z, w - z].map(|side| {
+        // near is `w - z` and far is `z`, because spec 0117 reverses the
+        // depth: one at the near plane and nought at the far. Which of the
+        // two is called which does not change the answer, since the pair is
+        // the same pair either way and every side is tested alike, but a
+        // comment saying the old thing would be read as the convention.
+        let sides = [w + x, w - x, w + y, w - y, w - z, z].map(|side| {
             let length = Vec3::new(side.x, side.y, side.z).length();
 
             if length > 1e-6 {
@@ -89,6 +92,37 @@ impl Frustum {
     pub fn holds(&self, at: Vec3) -> bool {
         self.holds_sphere(at, 0.0)
     }
+}
+
+/// Turns a projection's depth back to front: one at the near plane, nought at
+/// the far. Spec 0117.
+///
+/// **Why a buffer wants it that way round.** The depth stored is roughly one
+/// over the distance, so under the plain convention almost every value in a
+/// long view is crowded up against one, where a float32 steps by two to the
+/// minus twenty fourth and no finer. Reversed, that crowd sits against nought
+/// instead, where a float has an exponent to spend and the step shrinks with
+/// the value. What comes out is precision that falls off with the distance
+/// rather than with its square. `renderer::depth::Depth` does that arithmetic
+/// and its tests hold the numbers.
+///
+/// **A matrix after the fact rather than a projection built reversed.**
+/// Swapping the near and far arguments to the perspective gives the same
+/// matrix when there is no mirror in play, and [`sheared`] is why that is not
+/// enough: it puts the near plane on a pane of glass and the algebra it does
+/// so with is written for depth nought at the near plane. Shearing in the old
+/// convention and reversing afterwards leaves that proof standing, and the
+/// glass still lands on the near plane, which is now one rather than nought.
+///
+/// It maps z to w minus z and leaves the rest alone, so after the divide by w
+/// a depth of d becomes one minus d.
+fn reversed_depth() -> Mat4 {
+    Mat4::from_cols_array(&[
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, -1.0, 0.0, //
+        0.0, 0.0, 1.0, 1.0,
+    ])
 }
 
 /// Shears a projection's near plane onto a world-space plane. Spec 0093.
@@ -149,8 +183,8 @@ fn sheared(projection: Mat4, view: Mat4, plane: Vec4) -> Mat4 {
 /// Where the scene is looked at from.
 ///
 /// World space is right-handed with y up, per `specs/0007-math-types.md`, and
-/// the projection targets wgpu's clip space: depth 0 at the near plane, 1 at the
-/// far plane.
+/// the projection targets wgpu's clip space, with the depth reversed per spec
+/// 0117: 1 at the near plane and 0 at the far.
 #[derive(Debug, Copy, Clone)]
 pub struct Camera {
     pub position: Vec3,
@@ -210,6 +244,16 @@ impl Camera {
     }
 
     pub fn projection(&self) -> Mat4 {
+        reversed_depth() * self.forward_depth_projection()
+    }
+
+    /// The same projection with depth the way round it used to be: nought at
+    /// the near plane and one at the far.
+    ///
+    /// Not what anything draws with. It is here because [`sheared`] is
+    /// written for this convention and because a test that wants to say what
+    /// the reversal did needs the thing it was done to.
+    fn forward_depth_projection(&self) -> Mat4 {
         let plain = glam::camera::rh::proj::directx::perspective(
             self.fov_y,
             self.aspect(),
@@ -365,17 +409,17 @@ impl Camera {
         );
 
         let back = self.view_projection().inverse();
-        // depth zero is the near plane and one the far plane, per spec 0008,
-        // and each point is divided by its own w
+        // depth one is the near plane and nought the far, per spec 0117, and
+        // each point is divided by its own w
         let at = |depth: f32| {
             let out = back * Vec4::new(picture.x, picture.y, depth, 1.0);
 
             out.truncate() / out.w
         };
 
-        let near = at(0.0);
+        let near = at(1.0);
 
-        Ray::new(near, at(1.0) - near)
+        Ray::new(near, at(0.0) - near)
     }
 }
 
@@ -543,6 +587,9 @@ mod tests {
         assert!(target.z < 0.0, "target was {:?}", target);
     }
 
+    /// Spec 0117: the near plane is one and the far plane nought, which is
+    /// the way round wgpu's clip space will take and this engine's depth
+    /// state is written for.
     #[test]
     fn projection_matches_wgpu_clip_space() {
         let camera = Camera::new();
@@ -552,15 +599,38 @@ mod tests {
         let far = projection * glam::vec4(0.0, 0.0, -camera.far, 1.0);
 
         assert!(
-            (near.z / near.w).abs() < 1e-5,
+            (near.z / near.w - 1.0).abs() < 1e-5,
             "near was {}",
             near.z / near.w
         );
-        assert!(
-            (far.z / far.w - 1.0).abs() < 1e-5,
-            "far was {}",
-            far.z / far.w
-        );
+        assert!((far.z / far.w).abs() < 1e-5, "far was {}", far.z / far.w);
+    }
+
+    /// And that the reversal is the whole of the difference, so nothing else
+    /// about the picture moved with it.
+    #[test]
+    fn the_reversal_is_one_minus_the_depth_and_nothing_else() {
+        let mut camera = Camera::new();
+        camera.set_viewport(1600.0, 900.0);
+
+        for z in [0.2f32, 1.0, 7.5, 60.0, 99.0] {
+            let at = glam::vec4(0.9, -0.4, -z, 1.0);
+            let was = camera.forward_depth_projection() * at;
+            let now = camera.projection() * at;
+
+            assert!((now.w - was.w).abs() < 1e-5, "w moved at {} metres", z);
+            assert!(
+                (now.x - was.x).abs() < 1e-5 && (now.y - was.y).abs() < 1e-5,
+                "the picture moved at {} metres",
+                z
+            );
+            assert!(
+                (now.z / now.w - (1.0 - was.z / was.w)).abs() < 1e-5,
+                "at {z} the depth went to {} where one minus the old is {}",
+                now.z / now.w,
+                1.0 - was.z / was.w
+            );
+        }
     }
 
     #[test]
@@ -1025,12 +1095,13 @@ mod tests {
         assert!(!camera.clips());
         assert_eq!(
             camera.projection(),
-            glam::camera::rh::proj::directx::perspective(
-                camera.fov_y,
-                camera.aspect(),
-                camera.near,
-                camera.far
-            ),
+            reversed_depth()
+                * glam::camera::rh::proj::directx::perspective(
+                    camera.fov_y,
+                    camera.aspect(),
+                    camera.near,
+                    camera.far
+                ),
             "a camera with no plane does not have the projection it had"
         );
 
@@ -1057,10 +1128,10 @@ mod tests {
             let depth = lands(&camera, on).z;
 
             assert!(
-                depth.abs() < 1e-3,
-                "{} is on the glass and landed at depth {:.5}, where the near \
-                 plane is 0. A mirror whose own surface is clipped has a seam \
-                 down it",
+                (depth - 1.0).abs() < 1e-3,
+                "{} is on the glass and landed at depth {:.5}, where spec 0117 \
+                 puts the near plane at 1. A mirror whose own surface is \
+                 clipped has a seam down it",
                 on,
                 depth
             );
@@ -1077,7 +1148,7 @@ mod tests {
             let depth = lands(&camera, behind).z;
 
             assert!(
-                depth < 0.0,
+                depth > 1.0,
                 "{:.1} m behind the glass landed at depth {:.4}, which is \
                  inside the frustum, so it is drawn in the reflection",
                 past,
