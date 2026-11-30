@@ -280,6 +280,10 @@ enum Wanted {
     /// Every one, as raw rgba written here. `--film-to <path>`, with
     /// `--film-for <seconds>` saying how many.
     ///
+    /// `poster` is one of its own frames kept as a picture, and how far into
+    /// the run that frame is: `--picture-to` and `--picture-for` alongside a
+    /// film rather than instead of one. Spec 0118.
+    ///
     /// **A path and not stdout**, which is where this started and lasted
     /// one run. The `load` example writes a line of comma separated costs
     /// per frame to stdout, so its film came out with a row of column
@@ -292,46 +296,71 @@ enum Wanted {
     /// Whatever is reading takes the frames as fast as they are drawn and
     /// nothing lands on the disc. The engine does not care which it was
     /// handed.
-    Film(std::path::PathBuf),
+    Film {
+        to: std::path::PathBuf,
+        poster: Option<(std::path::PathBuf, f32)>,
+    },
 }
 
 /// What a run was asked to draw, and for how long, if it was asked at all.
 ///
 /// Read here rather than by each game, so every game built on this engine
-/// has both without writing a line. A run that asks for a picture and a
-/// film gets the picture: they want the same frames and the picture is the
-/// cheaper thing to have asked for by accident.
+/// has both without writing a line.
+///
+/// **A run that asks for both does both.** It used to give the picture and
+/// drop the film, on the reasoning that they want the same frames and the
+/// picture is the cheaper thing to have asked for by accident. The cheaper
+/// thing is neither of those: it is taking the picture out of the film,
+/// since a film already reads every frame back and the poster is one of
+/// them. Spec 0118, which measured `refresh-examples` at 540 seconds with
+/// 156 of them spent redrawing twelve seconds of the `load` example purely
+/// to keep one frame the film had already drawn.
 #[cfg(not(target_arch = "wasm32"))]
 fn asked_for_frames() -> Option<(Wanted, f32)> {
-    if let Some(to) = one_argument("--picture-to") {
-        return Some((
-            Wanted::Picture(std::path::PathBuf::from(to)),
-            asked_how_long(),
-        ));
-    }
+    frames_asked_for(std::env::args())
+}
 
-    let to = one_argument("--film-to")?;
-    let Some(seconds) = one_argument("--film-for").and_then(|said| said.parse().ok()) else {
+/// The reading itself, over whatever was said rather than over the real
+/// command line, so a test can hand it one. See [`one_of`].
+#[cfg(not(target_arch = "wasm32"))]
+fn frames_asked_for(said: impl Iterator<Item = String>) -> Option<(Wanted, f32)> {
+    // Kept, because four questions are asked of it and `std::env::Args` can
+    // only be walked once.
+    let said: Vec<String> = said.collect();
+    let asked = |name: &str| one_of(said.iter().cloned(), name);
+
+    let picture = asked("--picture-to").map(std::path::PathBuf::from);
+    let how_long = asked("--picture-for")
+        .and_then(|said| said.parse().ok())
+        .unwrap_or(PICTURE_FOR);
+
+    let Some(to) = asked("--film-to").map(std::path::PathBuf::from) else {
+        return picture.map(|to| (Wanted::Picture(to), how_long));
+    };
+
+    let Some(seconds) = asked("--film-for").and_then(|said| said.parse().ok()) else {
         eprintln!("--film-to needs a --film-for <seconds> to go with it");
 
         return None;
     };
 
-    Some((Wanted::Film(std::path::PathBuf::from(to)), seconds))
+    Some((
+        Wanted::Film {
+            to,
+            poster: picture.map(|at| (at, how_long)),
+        },
+        seconds,
+    ))
 }
 
-/// How long `--picture-for` says to run, in seconds.
+/// How far into a run a picture is when `--picture-for` does not say.
 ///
 /// Five, which is how long `refresh-screenshots` left a window up for while
 /// a game staged itself. Named rather than assumed because a poster is not
 /// always five seconds in: the engine's own examples each have a second
 /// where the thing they are about has happened, and chain's is 7.4.
 #[cfg(not(target_arch = "wasm32"))]
-fn asked_how_long() -> f32 {
-    one_argument("--picture-for")
-        .and_then(|said| said.parse().ok())
-        .unwrap_or(5.0)
-}
+const PICTURE_FOR: f32 = 5.0;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn asked_to_play() -> Option<std::path::PathBuf> {
@@ -936,7 +965,7 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
     // would cut each 4.5 megabyte frame into its own buffer's worth of
     // writes for no gain.
     let mut out = match &wanted {
-        Wanted::Film(to) => match std::fs::File::create(to) {
+        Wanted::Film { to, .. } => match std::fs::File::create(to) {
             Ok(file) => Some(file),
             Err(why) => {
                 eprintln!("{} could not be opened: {}", to.display(), why);
@@ -962,6 +991,39 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
 
     let frames = (seconds / PICTURE_STEP).round().max(1.0) as u32;
     let mut next = 0;
+
+    // Which frame of the film is the poster, when one was asked for.
+    //
+    // **The frame a run of that length would have ended on**, which is one
+    // before the count and not the count. A picture run of four seconds
+    // draws frames 0 to 239 and keeps the last, so the poster is frame 239
+    // and not frame 240. Off by one here and the two ways of getting the
+    // same poster give two different pictures, which is how this was found:
+    // tunnel's came out 809728 bytes against the old way's 807271.
+    //
+    // **Clamped to the last frame and said out loud.** A poster later than
+    // the film is a table with two numbers that disagree, and taking the
+    // last frame silently would make the picture right about nothing in
+    // particular. Spec 0118.
+    let poster = match &wanted {
+        Wanted::Film {
+            poster: Some((to, at)),
+            ..
+        } => {
+            let want = (at / PICTURE_STEP).round().max(1.0) as u32 - 1;
+
+            if want >= frames {
+                eprintln!(
+                    "the poster is asked for at {:.1}s of a film {:.1}s long, \
+                     so it is the last frame instead",
+                    at, seconds
+                );
+            }
+
+            Some((to.clone(), want.min(frames - 1)))
+        }
+        _ => None,
+    };
 
     for frame in 0..frames {
         // **Before the frame they belong to, not after it.** A key pressed
@@ -1027,6 +1089,14 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
         // frame had been drawn to count. Spec 0085.
         if let Some(out) = out.as_mut() {
             let drawn = renderer.picture(&scene, &geometry, &text_renderer);
+
+            // and the poster is one of these, taken before the encoder ever
+            // sees it, so it is still the frame the engine made. Spec 0118.
+            if let Some((to, _)) = poster.as_ref().filter(|(_, at)| *at == frame) {
+                if let Err(why) = picture::save(&drawn, to) {
+                    eprintln!("{}", why);
+                }
+            }
 
             // A closed pipe is whatever is reading saying it has enough,
             // which is not a failure. ffmpeg given -t does exactly that.
@@ -1717,6 +1787,77 @@ mod tests {
             .map(|one| one.to_string())
             .collect::<Vec<_>>()
             .into_iter()
+    }
+
+    /// Spec 0118: a run asking for both gets both, and the poster is the
+    /// film's own frame rather than a second run of the same seconds.
+    #[test]
+    fn a_film_can_be_asked_for_a_poster_as_well() {
+        let asked = frames_asked_for(said(&[
+            "game",
+            "--film-to",
+            "/tmp/clip.rgba",
+            "--film-for",
+            "15",
+            "--picture-to",
+            "/tmp/poster.png",
+            "--picture-for",
+            "12",
+        ]));
+
+        let Some((Wanted::Film { to, poster }, seconds)) = asked else {
+            panic!("asking for both gave {:?}", asked.map(|(_, s)| s));
+        };
+
+        assert_eq!(to, std::path::PathBuf::from("/tmp/clip.rgba"));
+        assert_eq!(seconds, 15.0);
+        assert_eq!(
+            poster,
+            Some((std::path::PathBuf::from("/tmp/poster.png"), 12.0)),
+            "the film was not asked to keep a frame"
+        );
+    }
+
+    /// And a film with no picture asked of it keeps none, which is what
+    /// every caller but `refresh-examples` does.
+    #[test]
+    fn a_film_on_its_own_keeps_no_poster() {
+        let asked = frames_asked_for(said(&["game", "--film-to", "/tmp/clip", "--film-for", "7"]));
+
+        let Some((Wanted::Film { poster, .. }, _)) = asked else {
+            panic!("a plain film was not read as one");
+        };
+
+        assert_eq!(poster, None);
+    }
+
+    /// And a picture on its own is still a picture, drawn for as long as
+    /// `--picture-for` says.
+    #[test]
+    fn a_picture_on_its_own_is_unchanged() {
+        let asked = frames_asked_for(said(&[
+            "game",
+            "--picture-to",
+            "/tmp/one.png",
+            "--picture-for",
+            "7.4",
+        ]));
+
+        assert!(
+            matches!(asked, Some((Wanted::Picture(_), at)) if (at - 7.4).abs() < 1e-6),
+            "a lone picture came back as something else"
+        );
+    }
+
+    /// And one asked for with no second named is five seconds in.
+    #[test]
+    fn a_picture_with_no_second_named_is_the_default_one() {
+        let asked = frames_asked_for(said(&["game", "--picture-to", "/tmp/one.png"]));
+
+        assert!(
+            matches!(asked, Some((Wanted::Picture(_), at)) if at == PICTURE_FOR),
+            "a picture with no --picture-for did not take the default"
+        );
     }
 
     /// Spec 0100: `--name value` and `--name=value` are the same thing.
