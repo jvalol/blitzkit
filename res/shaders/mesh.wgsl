@@ -333,6 +333,9 @@ struct VertexOutput {
     @location(6) specular: f32,
     /// How much of its own colour this one gives off. Spec 0105.
     @location(7) glow: f32,
+    /// Where in the texture's alpha this surface begins, and how much
+    /// further it takes to arrive. Spec 0119.
+    @location(8) cut: vec2<f32>,
     /// The same clip position again, as a varying, for spec 0092.
     ///
     /// `@builtin(position)` arrives at a fragment already divided through and
@@ -357,6 +360,7 @@ fn vs_main(
     @location(8) shininess: f32,
     @location(9) specular: f32,
     @location(10) glow: f32,
+    @location(11) cut: vec2<f32>,
 ) -> VertexOutput {
     // **The eye comes off here and not on the CPU.** An instance is written
     // where it stands, so a kept run can be written once and drawn for as
@@ -376,6 +380,7 @@ fn vs_main(
     out.shininess = shininess;
     out.specular = specular;
     out.glow = glow;
+    out.cut = cut;
     out.clip = out.clip_position;
     return out;
 }
@@ -815,9 +820,28 @@ fn depth_through(at: vec4<f32>) -> f32 {
     return clamp(behind - here, 0.0, FURTHEST_THROUGH);
 }
 
+// **Where in a texture's alpha a surface begins, per spec 0119.** A texture
+// is often a field rather than a stencil: cloud cover, wear, rust, frost, how
+// far a dissolve has burned. What turns a field into a surface is deciding
+// how thick it has to be to be there, and baked into the picture that
+// decision cannot move. Here it is two numbers an instance carries, so one
+// picture serves every setting of it.
+//
+// Nought over one is the alpha exactly as sampled, which is what every
+// surface in every game on this engine carried before the term arrived.
+fn cut_alpha(sampled: f32, at: f32, over: f32) -> f32 {
+    return saturate((sampled - at) / max(over, 1e-6));
+}
+
 @fragment
 fn fs_cutout(in: VertexOutput) {
-    if textureSample(surface_texture, surface_sampler, in.uv).a < CUTOUT {
+    // cut first, so a surface that casts a shadow casts the shape it is
+    // actually drawn in, and read the same way `fs_main` reads it so the
+    // two halves of a cut-out cannot say different things
+    let read = textureSample(surface_texture, surface_sampler, in.uv);
+    let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
+
+    if sampled.a < CUTOUT {
         discard;
     }
 }
@@ -926,7 +950,19 @@ fn lit_surface(in: VertexOutput) -> Lit {
     );
 
     // the instance color tints what is sampled rather than replacing it
-    let sampled = textureSample(surface_texture, surface_sampler, in.uv);
+    let read = textureSample(surface_texture, surface_sampler, in.uv);
+
+    // **And where in that alpha the surface begins, per spec 0119.** A
+    // texture is often a field rather than a stencil, and what turns a field
+    // into a surface is deciding how thick it has to be to be there. Baked
+    // into the picture that decision cannot move; here it is two numbers an
+    // instance carries, so one picture serves every setting of it.
+    //
+    // Before the discard and before the tint, so a texel cut away costs the
+    // sample and no more and the instance's own alpha still means a share of
+    // whatever survives. Nought over one is the alpha exactly as sampled,
+    // which is every surface this engine drew before the term arrived.
+    let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
 
     // and a texel the texture says is not there is not drawn, per spec 0047.
     // Before anything is lit, so what is dropped costs the sample and no
@@ -1019,7 +1055,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 // handed to `Scene::backdrop`, and the renderer marks it there.
 @fragment
 fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
-    let sampled = textureSample(surface_texture, surface_sampler, in.uv);
+    let read = textureSample(surface_texture, surface_sampler, in.uv);
+    let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
     let base = in.color * sampled;
 
     return vec4<f32>(base.rgb * uniforms.ambient.rgb, base.a);

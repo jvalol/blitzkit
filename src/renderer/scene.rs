@@ -77,6 +77,21 @@ pub struct Instance {
     /// Nought for everything this engine drew before the term arrived, so
     /// not one pixel of any game moved when it did.
     pub glow: f32,
+    /// Where in its texture's alpha this surface begins, and how far up it
+    /// takes to arrive. Spec 0119.
+    ///
+    /// **Because a threshold baked into a picture cannot move.** A texture is
+    /// often a field rather than a stencil: cloud cover, wear, rust, frost,
+    /// how far a dissolve has burned. What turns a field into a surface is
+    /// deciding where it is thick enough to be there, and when that decision
+    /// is made at bake time the only way to change it is to bake another
+    /// picture. xanadu had four skies and 64 MB of them for exactly that
+    /// reason, and every weather between two of them was a weather it could
+    /// not draw.
+    ///
+    /// `Cut::WHOLE` is the picture itself and is what every surface in every
+    /// game had before this, so not one pixel moved when it arrived.
+    pub cut: Cut,
 }
 
 unsafe impl bytemuck::Pod for Instance {}
@@ -124,6 +139,33 @@ impl Placed {
     pub const SIZE: wgpu::BufferAddress = std::mem::size_of::<Self>() as wgpu::BufferAddress;
 }
 
+/// Where a surface begins in its texture's alpha, and how far up it takes to
+/// arrive in full. Spec 0119.
+///
+/// **One type rather than two floats**, because they are one idea and
+/// because a push that takes them apart runs out of arguments: the two
+/// together are what turns a field into a surface, and neither says anything
+/// on its own.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cut {
+    /// Below this, in the texture's own alpha, there is nothing here.
+    pub at: f32,
+    /// And this much further up is all of it. A width and not a slope,
+    /// because a width is the thing you can see: it is how soft the edge is,
+    /// in the units the picture is written in.
+    pub over: f32,
+}
+
+unsafe impl bytemuck::Zeroable for Cut {}
+unsafe impl bytemuck::Pod for Cut {}
+
+impl Cut {
+    /// The whole picture, which is the alpha exactly as the texture wrote it
+    /// and what every surface in every game on this engine carries.
+    pub const WHOLE: Self = Self { at: 0.0, over: 1.0 };
+}
+
 unsafe impl bytemuck::Zeroable for Instance {}
 
 impl Instance {
@@ -139,7 +181,8 @@ impl Instance {
             7 => Float32x4,
             8 => Float32,
             9 => Float32,
-            10 => Float32
+            10 => Float32,
+            11 => Float32x2
         ],
     };
 
@@ -156,6 +199,9 @@ impl Instance {
     /// A surface with no light of its own, which is all of them unless a
     /// game says otherwise. Spec 0105.
     pub const DEFAULT_GLOW: f32 = 0.0;
+
+    /// A surface that is the whole of its picture. Spec 0119.
+    pub const DEFAULT_CUT: Cut = Cut::WHOLE;
 
     /// Whether this one is drawn see-through. Any alpha short of full is, so a
     /// game asks for translucency by dimming the alpha of its color and nothing
@@ -231,7 +277,19 @@ impl Instance {
             shininess,
             specular: Self::DEFAULT_SPECULAR,
             glow: Self::DEFAULT_GLOW,
+            cut: Self::DEFAULT_CUT,
         }
+    }
+
+    /// What this instance makes of a texel's alpha, per spec 0119.
+    ///
+    /// **The other copy is `cut_alpha` in `mesh.wgsl`**, which is where it
+    /// actually runs; this is here so the arithmetic can be asked questions
+    /// without a GPU, the way `a_rebuilt_normal_is_the_normal` holds the
+    /// normal matrix. The two are held together by
+    /// `the_cut_is_the_same_formula_in_the_shader`.
+    pub fn cuts(&self, sampled: f32) -> f32 {
+        ((sampled - self.cut.at) / self.cut.over.max(1e-6)).clamp(0.0, 1.0)
     }
 
     /// The upper three by three of this instance's transform.
@@ -787,6 +845,44 @@ impl Scene {
 
         let mut instance = Instance::new(transform, color, shininess);
         instance.specular = specular;
+
+        into.entry((mesh, texture, TextureId::FLAT))
+            .or_default()
+            .push(instance);
+    }
+
+    /// Draws `mesh` wearing `texture` read as a field rather than a picture,
+    /// per spec 0119.
+    ///
+    /// The alpha a fragment ends up with is
+    /// `saturate((sampled - cut.at) / cut.over)` before the instance's own
+    /// alpha tints it, so a game can still dim a cut surface the way it dims
+    /// any other. [`Cut::WHOLE`] leaves the picture alone.
+    ///
+    /// **Its own push rather than two parameters on [`push_surface`]**, for
+    /// the reason [`push_bumped`] gives: that one is the funnel sixteen
+    /// games call by name, and two more arguments there is two numbers typed
+    /// out at every call site for a thing a handful of surfaces use.
+    ///
+    /// [`push_surface`]: Scene::push_surface
+    /// [`push_bumped`]: Scene::push_bumped
+    pub fn push_cut(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        shininess: f32,
+        cut: Cut,
+    ) {
+        let into = if self.into_reflections {
+            &mut self.reflected
+        } else {
+            &mut self.instances
+        };
+
+        let mut instance = Instance::new(transform, color, shininess);
+        instance.cut = cut;
 
         into.entry((mesh, texture, TextureId::FLAT))
             .or_default()
@@ -2643,17 +2739,29 @@ mod tests {
     /// shininess pack exactly, and this struct is four byte aligned, so a
     /// byte would cost as much as a float. A million instances carry four
     /// megabytes more than they did.
+    ///
+    /// **And 84 and not 76, since spec 0119.** The cut is two numbers and
+    /// not one, and the second is the one worth defending: a threshold on
+    /// its own cannot say how soft the edge is, and baking the softness into
+    /// the picture does not work, because a field scaled steep enough to
+    /// ramp over a third of its range saturates at both ends and the
+    /// threshold then has nothing left to move through. Two floats is eight
+    /// bytes on every instance in the engine for a thing a handful of
+    /// surfaces use, which is the same bargain spec 0105 struck for `glow`
+    /// and twice the price. It buys xanadu four sky textures down to one, 48
+    /// MB, which is six times what the field costs back at any instance
+    /// count this engine has ever drawn.
     #[test]
     fn an_instance_is_small() {
-        // four tightly packed columns, a color, a shininess, a strength and
-        // a glow. Spec 0105 added the last one: four bytes on every instance
-        // in the engine, against a cap this still sits well inside.
-        assert_eq!(std::mem::size_of::<Instance>(), 48 + 16 + 4 + 4 + 4);
-        assert!(std::mem::size_of::<Instance>() <= 80);
+        // four tightly packed columns, a color, a shininess, a strength, a
+        // glow, and spec 0119's two.
+        assert_eq!(std::mem::size_of::<Instance>(), 48 + 16 + 4 + 4 + 4 + 4 + 4);
+        assert!(std::mem::size_of::<Instance>() <= 88);
         assert_eq!(std::mem::offset_of!(Instance, color), 48);
         assert_eq!(std::mem::offset_of!(Instance, shininess), 64);
         assert_eq!(std::mem::offset_of!(Instance, specular), 68);
         assert_eq!(std::mem::offset_of!(Instance, glow), 72);
+        assert_eq!(std::mem::offset_of!(Instance, cut), 76);
 
         let attributes = Instance::DESC.attributes;
         assert_eq!(attributes[3].offset, 36);
@@ -2661,7 +2769,86 @@ mod tests {
         assert_eq!(attributes[5].offset, 64);
         assert_eq!(attributes[6].offset, 68);
         assert_eq!(attributes[7].offset, 72);
+        assert_eq!(attributes[8].offset, 76);
         assert_eq!(Instance::DESC.array_stride, Instance::SIZE);
+    }
+
+    /// Spec 0119: a surface with no cut asked of it is the picture itself.
+    ///
+    /// **This is the whole of why nothing moved.** Every push but `push_cut`
+    /// hands out the defaults, so the alpha a fragment ends up with is the
+    /// alpha the texture wrote, for every surface in every game on this
+    /// engine.
+    #[test]
+    fn the_default_cut_is_the_alpha_as_sampled() {
+        let instance = Instance::new(&Transform::at(glam::Vec3::ZERO), Vec4::ONE, 8.0);
+
+        for step in 0..=20 {
+            let alpha = step as f32 / 20.0;
+
+            assert_eq!(
+                instance.cuts(alpha),
+                alpha,
+                "a default instance moved an alpha of {}",
+                alpha
+            );
+        }
+    }
+
+    /// And a cut moves where a field stops being nothing and starts being a
+    /// surface.
+    ///
+    /// Asked at the three places that matter: under the cut is nothing, over
+    /// the cut plus its width is all of it, and the half way point is a half.
+    /// A field is a gradient, so the middle is the claim that makes this a
+    /// ramp rather than a step.
+    #[test]
+    fn a_cut_says_where_a_field_becomes_a_surface() {
+        let mut instance = Instance::new(&Transform::at(glam::Vec3::ZERO), Vec4::ONE, 8.0);
+        instance.cut = Cut { at: 0.4, over: 0.2 };
+
+        assert_eq!(instance.cuts(0.0), 0.0);
+        assert_eq!(instance.cuts(0.4), 0.0);
+        assert!(
+            (instance.cuts(0.5) - 0.5).abs() < 1e-6,
+            "{}",
+            instance.cuts(0.5)
+        );
+        assert_eq!(instance.cuts(0.6), 1.0);
+        assert_eq!(instance.cuts(1.0), 1.0);
+
+        // and the same field reads thicker as the cut comes down, which is
+        // the whole point of it being a number rather than a bake
+        instance.cut.at = 0.2;
+        assert!(
+            instance.cuts(0.35) > 0.0,
+            "a texel under the old cut did not arrive when the cut came down"
+        );
+    }
+
+    /// And the shader runs the same formula, since it is the one that counts.
+    ///
+    /// Written out here rather than compared loosely, because the two copies
+    /// drifting is the failure this guards and a near miss is the shape it
+    /// takes.
+    #[test]
+    fn the_cut_is_the_same_formula_in_the_shader() {
+        let source = crate::shaders::MESH;
+
+        assert!(
+            source.contains("fn cut_alpha(sampled: f32, at: f32, over: f32) -> f32 {"),
+            "the shader has no cut_alpha"
+        );
+        assert!(
+            source.contains("return saturate((sampled - at) / max(over, 1e-6));"),
+            "the shader's cut is not the formula `cuts` runs"
+        );
+        assert_eq!(
+            source.matches("cut_alpha(").count(),
+            4,
+            "the cut is written in {} places and not its definition and three uses",
+            source.matches("cut_alpha(").count()
+        );
     }
 
     /// Spec 0060: the normal matrix the vertex stage builds is the one the
