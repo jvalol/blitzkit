@@ -5274,6 +5274,10 @@ struct SceneUniform {
     /// rgb is the color, a is the intensity.
     light_color: [f32; 4],
     ambient: [f32; 4],
+    /// A ball the light does not reach through, per spec 0121: xyz is its
+    /// middle and w its radius. A radius at or under nought is none, which
+    /// is every light until a game says otherwise.
+    light_blocked_by: [f32; 4],
     /// World to the light's clip space, for the shadow map.
     light_view_projection: [f32; 16],
     /// x is how many of the lamps below are real. The rest is padding, because
@@ -5344,6 +5348,13 @@ impl SceneUniform {
             light_direction: light.direction.normalize_or_zero().extend(0.0).to_array(),
             light_color: light.color.extend(light.intensity).to_array(),
             ambient: light.ambient.extend(0.0).to_array(),
+            // **With the eye taken off it, like everything else here.** Spec
+            // 0051 puts the eye at the origin, so a ball given in the world
+            // would stand a camera's distance from where it is.
+            light_blocked_by: match light.blocked_by {
+                Some((middle, radius)) if radius > 0.0 => (middle - eye).extend(radius).to_array(),
+                _ => [0.0; 4],
+            },
             light_view_projection: (shadow::light_view_projection(light.direction, bounds)
                 * glam::Mat4::from_translation(eye))
             .to_cols_array(),
@@ -7827,18 +7838,20 @@ mod uniform_tests {
         // a uniform block wants each field on a 16 byte boundary
         assert_eq!(
             std::mem::size_of::<SceneUniform>(),
-            64 + 16 * 4 + 64 + 16 + 32 * MAX_POINT_LIGHTS + 16 + 128 * MAX_SPOT_LIGHTS + 16 + 16
+            64 + 16 * 5 + 64 + 16 + 32 * MAX_POINT_LIGHTS + 16 + 128 * MAX_SPOT_LIGHTS + 16 + 16
         );
         assert_eq!(
             std::mem::offset_of!(SceneUniform, light_view_projection),
-            128
+            144
         );
         assert_eq!(std::mem::offset_of!(SceneUniform, camera_position), 64);
         assert_eq!(std::mem::offset_of!(SceneUniform, light_direction), 80);
         assert_eq!(std::mem::offset_of!(SceneUniform, light_color), 96);
         assert_eq!(std::mem::offset_of!(SceneUniform, ambient), 112);
-        assert_eq!(std::mem::offset_of!(SceneUniform, point_light_count), 192);
-        assert_eq!(std::mem::offset_of!(SceneUniform, point_lights), 208);
+        // spec 0121's ball, between the fill and the shadow's matrix
+        assert_eq!(std::mem::offset_of!(SceneUniform, light_blocked_by), 128);
+        assert_eq!(std::mem::offset_of!(SceneUniform, point_light_count), 208);
+        assert_eq!(std::mem::offset_of!(SceneUniform, point_lights), 224);
 
         // everything past the lamps moves when there is room for more of them,
         // so these follow the count rather than restating it. Written out as
@@ -7846,7 +7859,7 @@ mod uniform_tests {
         // else, which is a test that fails the day the answer changes rather
         // than the day it goes wrong.
         let lamps = 32 * MAX_POINT_LIGHTS;
-        let spot_count = 208 + lamps;
+        let spot_count = 224 + lamps;
         let spots = spot_count + 16;
         let shadow = spots + 128 * MAX_SPOT_LIGHTS;
         let contact = shadow + 16;
@@ -7859,7 +7872,9 @@ mod uniform_tests {
         assert_eq!(std::mem::offset_of!(SceneUniform, point_shadow), shadow);
         assert_eq!(std::mem::offset_of!(SceneUniform, contact), contact);
 
-        for offset in [0, 64, 80, 96, 112, 128, 192, 208, spot_count, spots, shadow] {
+        for offset in [
+            0, 64, 80, 96, 112, 128, 144, 208, 224, spot_count, spots, shadow,
+        ] {
             assert_eq!(offset % 16, 0, "{} is not on sixteen bytes", offset);
         }
     }

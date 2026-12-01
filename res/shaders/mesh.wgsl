@@ -84,6 +84,9 @@ struct Uniforms {
     light_color: vec4<f32>,
     // rgb fills the side facing away, a is unused padding
     ambient: vec4<f32>,
+    // a ball the light does not reach through, per spec 0121: xyz is its
+    // middle and w its radius, and a radius at or under nought is none
+    light_blocked_by: vec4<f32>,
     // world to the light's clip space, for the shadow map
     light_view_projection: mat4x4<f32>,
     // x is how many of the lamps below are real, the rest is padding
@@ -267,6 +270,42 @@ const CUTOUT: f32 = 0.35;
 
 // Matches shadow::is_lit, shadow::bias and shadow::sample_at in Rust. Keep the
 // two in step.
+// How wide the edge of that ball's silhouette is, as a share of its radius.
+// `lighting::BLOCKED_SOFT` is the other copy.
+const BLOCKED_SOFT: f32 = 0.012;
+
+// How much of the sun reaches a point with the world in the way. Spec 0121.
+//
+// The ray from the point toward the light against the ball named in the
+// uniform. `lighting::Light::reaches` in Rust is the other copy, and
+// `renderer::tests::the_shader_and_the_blocking_ball_agree` holds them
+// together.
+//
+// **One test that answers four questions.** On the ball's own surface it
+// comes to the sign of `normal . to_light`, which is night; over it, the
+// light under that point's own horizon, dip and all; on a wall facing a sun
+// that is under the horizon, the planet; and out past it, an eclipse.
+fn the_world_in_the_way(world_position: vec3<f32>, to_light: vec3<f32>) -> f32 {
+    let radius = uniforms.light_blocked_by.w;
+    if radius <= 0.0 {
+        return 1.0;
+    }
+
+    let toward = uniforms.light_blocked_by.xyz - world_position;
+    // how far along the ray the ball's middle lies. Behind the point is a
+    // ball that is not in the way, whatever its size.
+    let along = dot(toward, to_light);
+    if along <= 0.0 {
+        return 1.0;
+    }
+
+    // and how far off the ray that middle stands
+    let off = sqrt(max(dot(toward, toward) - along * along, 0.0));
+    let soft = radius * BLOCKED_SOFT;
+
+    return clamp((off - (radius - soft)) / (2.0 * soft), 0.0, 1.0);
+}
+
 fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>, to_light: vec3<f32>) -> f32 {
     let facing = clamp(dot(normal, to_light), 0.0, 1.0);
     let grazing = 1.0 - facing;
@@ -970,8 +1009,15 @@ fn lit_surface(in: VertexOutput) -> Lit {
     // knows about distance and is wrong about contact; the march is the other
     // way round, so the darker of the two is the answer. See spec 0029.
     let lit = min(
-        shadow_factor(in.world_position, normal, to_light),
-        contact_shadow(in.world_position, normal, to_light),
+        min(
+            shadow_factor(in.world_position, normal, to_light),
+            contact_shadow(in.world_position, normal, to_light),
+        ),
+        // and the world itself, per spec 0121, which is what makes night on
+        // a ball. It dims what the light gives and never the ambient fill,
+        // the fill being the sky and not the sun: the same line spec 0029
+        // draws for a shadow.
+        the_world_in_the_way(in.world_position, to_light),
     );
 
     // the instance color tints what is sampled rather than replacing it

@@ -21,6 +21,9 @@ struct Uniforms {
     light_direction: vec4<f32>,
     light_color: vec4<f32>,
     ambient: vec4<f32>,
+    // spec 0121's blocking ball, which this pass does not read but the
+    // block it shares with `mesh.wgsl` carries
+    light_blocked_by: vec4<f32>,
     light_view_projection: mat4x4<f32>,
     point_light_count: vec4<u32>,
     point_lights: array<PointLight, 8>,

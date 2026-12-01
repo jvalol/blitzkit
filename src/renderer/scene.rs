@@ -3004,6 +3004,116 @@ mod tests {
         );
     }
 
+    /// Spec 0121: the shader works the blocking ball out the same way
+    /// `lighting::Light::reaches` does.
+    ///
+    /// **Two copies that cannot be run against each other.** One is on the
+    /// GPU and one is not, which is the same gap spec 0012's lighting has
+    /// and the reason this file holds the shader's own lines as strings.
+    /// What it can say is that both early out the same way, both take the
+    /// same two numbers off the ray, and both soften by the same share.
+    #[test]
+    fn the_shader_and_the_blocking_ball_agree() {
+        let source = crate::shaders::MESH;
+
+        assert!(
+            source.contains(
+                "fn the_world_in_the_way(world_position: vec3<f32>, to_light: vec3<f32>)"
+            ),
+            "the shader has no blocking ball"
+        );
+        // the two early outs: no ball, and a ball behind the point
+        assert!(
+            source.contains("if radius <= 0.0 {"),
+            "the shader does not let a ball with no size through"
+        );
+        assert!(
+            source.contains("if along <= 0.0 {"),
+            "the shader does not let a ball behind the point through"
+        );
+        assert!(
+            source.contains("return clamp((off - (radius - soft)) / (2.0 * soft), 0.0, 1.0);"),
+            "the shader's ball is not the formula `reaches` runs"
+        );
+        // and the same band, said twice because one is WGSL
+        assert!(
+            source.contains(&format!(
+                "const BLOCKED_SOFT: f32 = {};",
+                crate::lighting::BLOCKED_SOFT
+            )),
+            "the shader softens by something other than {}",
+            crate::lighting::BLOCKED_SOFT
+        );
+        // read in one place, which is the sun's own term
+        assert_eq!(
+            source.matches("the_world_in_the_way(").count(),
+            2,
+            "the ball is read in {} places and not its definition and one use",
+            source.matches("the_world_in_the_way(").count()
+        );
+    }
+
+    /// Spec 0121: every shader that declares the scene's uniform block
+    /// declares the same block.
+    ///
+    /// **Because adding a field to one of them moved the others' idea of
+    /// where everything after it is.** `shadow.wgsl` shares the block and
+    /// does not read the ball, so it was left alone, and the whole shadow
+    /// pass then read the matrix sixteen bytes early. Seven of xanadu's
+    /// blessed pictures changed, including the clock and the readout, which
+    /// have nothing to do with the sun: that is what a uniform read off by
+    /// one looks like.
+    ///
+    /// Said here as the field each of them has to carry, because a block
+    /// laid out in two files is two lists of one thing.
+    #[test]
+    fn every_shader_sharing_the_block_declares_it_whole() {
+        for (which, source) in [
+            ("mesh", crate::shaders::MESH),
+            ("shadow", crate::shaders::SHADOW),
+        ] {
+            let block = source
+                .split_once("struct Uniforms {")
+                .map(|(_, rest)| rest.split_once("};").map(|(one, _)| one).unwrap_or(rest))
+                .unwrap_or_else(|| panic!("{} has no scene uniform", which));
+
+            for field in [
+                "view_projection: mat4x4<f32>",
+                "camera_position: vec4<f32>",
+                "light_direction: vec4<f32>",
+                "light_color: vec4<f32>",
+                "ambient: vec4<f32>",
+                "light_blocked_by: vec4<f32>",
+                "light_view_projection: mat4x4<f32>",
+            ] {
+                assert!(
+                    block.contains(field),
+                    "{}'s scene uniform has no {}",
+                    which,
+                    field
+                );
+            }
+
+            // and in that order, which is the half a list of names cannot say
+            let mut was = 0;
+
+            for field in [
+                "camera_position",
+                "light_direction",
+                "light_color",
+                "ambient",
+                "light_blocked_by",
+                "light_view_projection",
+            ] {
+                let at = block.find(field).expect("the field is there");
+
+                assert!(at > was, "{} has {} out of order", which, field);
+
+                was = at;
+            }
+        }
+    }
+
     /// Spec 0060: the normal matrix the vertex stage builds is the one the
     /// instance used to carry.
     ///

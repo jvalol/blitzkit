@@ -10,6 +10,16 @@
 
 use glam::{Mat4, Vec3};
 
+/// How wide the edge of a blocking ball's silhouette is, as a share of its
+/// own radius. Spec 0121.
+///
+/// **A light has a width and this stands in for it.** The sun is half a
+/// degree across, so its silhouette is not a line; drawn as one it is an
+/// edge that sweeps over a wall at dawn. Chosen by eye rather than from the
+/// sun's own angle, which this does not know and which would be a different
+/// band at every distance.
+pub const BLOCKED_SOFT: f32 = 0.012;
+
 /// A light with no position, only a direction, like the sun.
 #[derive(Debug, Copy, Clone)]
 pub struct Light {
@@ -19,6 +29,12 @@ pub struct Light {
     pub intensity: f32,
     /// Fills the side facing away, so it is not pure black.
     pub ambient: Vec3,
+    /// A ball standing in the world that this light does not reach
+    /// through, as a middle and a radius. Spec 0121.
+    ///
+    /// **`None` for every light until a game says otherwise**, so nothing
+    /// drawn before this is drawn differently.
+    pub blocked_by: Option<(Vec3, f32)>,
 }
 
 impl Light {
@@ -29,7 +45,47 @@ impl Light {
             color: Vec3::ONE,
             intensity: 1.0,
             ambient: Vec3::splat(0.15),
+            blocked_by: None,
         }
+    }
+
+    /// How much of this light reaches `at`, with whatever ball it names in
+    /// the way. One is the whole of it and nought is none. Spec 0121.
+    ///
+    /// **The ray from the point toward the light against the ball.** For a
+    /// point on the ball's own surface this comes to the sign of
+    /// `normal . to_light`, which is night; for one over it, the light
+    /// under that point's own horizon, dip and all; and for one out past
+    /// it, an eclipse.
+    ///
+    /// The shader is the other copy and
+    /// `renderer::tests::the_shader_and_the_blocking_ball_agree` holds
+    /// them together.
+    pub fn reaches(&self, at: Vec3) -> f32 {
+        let Some((middle, radius)) = self.blocked_by else {
+            return 1.0;
+        };
+
+        if radius <= 0.0 {
+            return 1.0;
+        }
+
+        let to_light = -self.direction.normalize_or_zero();
+        let toward = middle - at;
+        // how far along the ray the ball's middle lies. Behind the point is
+        // a ball that is not in the way, whatever its size.
+        let along = toward.dot(to_light);
+
+        if along <= 0.0 {
+            return 1.0;
+        }
+
+        // and how far off the ray the middle stands, which is what decides
+        // whether the ray goes through it
+        let off = (toward.length_squared() - along * along).max(0.0).sqrt();
+        let soft = radius * BLOCKED_SOFT;
+
+        ((off - (radius - soft)) / (2.0 * soft)).clamp(0.0, 1.0)
     }
 
     /// Blinn-Phong: ambient, plus diffuse from the angle to the light, plus a
@@ -810,5 +866,143 @@ mod tests {
             "asking for a shadow changed the light itself"
         );
         assert_eq!(plain.falloff(4.0), asking.falloff(4.0));
+    }
+    fn ball() -> Light {
+        let mut light = Light::new();
+        // straight down from overhead, so "toward the light" is +y
+        light.direction = -Vec3::Y;
+        light.blocked_by = Some((Vec3::ZERO, 100.0));
+
+        light
+    }
+
+    /// Spec 0121: a light with no ball named lights exactly what it lit
+    /// before.
+    ///
+    /// **Which is the whole of what keeps nine other games where they
+    /// are.** Nothing asks for this, so nothing may pay for it.
+    #[test]
+    fn a_light_with_no_ball_is_the_light_it_was() {
+        let plain = Light::new();
+
+        assert_eq!(plain.blocked_by, None);
+
+        for at in [Vec3::ZERO, Vec3::Y * 50.0, Vec3::X * 1000.0, -Vec3::Y * 7.0] {
+            assert_eq!(
+                plain.reaches(at),
+                1.0,
+                "a light with no ball dimmed at {}",
+                at
+            );
+        }
+
+        // and a ball with no size is no ball
+        let mut none = Light::new();
+        none.blocked_by = Some((Vec3::ZERO, 0.0));
+
+        assert_eq!(none.reaches(Vec3::X * 3.0), 1.0);
+    }
+
+    /// Spec 0121: a point on the ball's own surface is lit when it faces
+    /// the light and dark when it does not, which is night.
+    #[test]
+    fn the_ball_s_own_surface_is_its_own_night() {
+        let light = ball();
+        let (middle, radius) = light.blocked_by.expect("a ball");
+
+        assert_eq!(
+            light.reaches(middle + Vec3::Y * radius),
+            1.0,
+            "the top of the ball is in the dark at noon"
+        );
+        assert_eq!(
+            light.reaches(middle - Vec3::Y * radius),
+            0.0,
+            "the bottom of the ball has the sun on it at midnight"
+        );
+        // and just past the terminator, which is the one place the
+        // softening shows.
+        //
+        // **Past it and not on it.** On the edge exactly, the middle lies
+        // sideways from the point and the ray toward the light grazes away
+        // from the ball, so the band is on the night side alone. That is
+        // the geometry rather than a choice: a point on the day side of the
+        // silhouette has nothing ahead of it to meet.
+        let side = light.reaches(middle + Vec3::new(1.0, -0.005, 0.0).normalize() * radius);
+
+        assert!(
+            side > 0.0 && side < 1.0,
+            "the terminator is {} rather than partway between",
+            side
+        );
+    }
+
+    /// Spec 0121: a point over the ball keeps the light after the surface
+    /// under it has lost it, by its own dip.
+    ///
+    /// **Which is why a tower catches the sun before the ground does**, and
+    /// is the same dip `xanadu::world::dips_by` works out. Here the sun is
+    /// on the horizon of the ball's own equator, so everything at the
+    /// surface there is on the edge and everything over it is in the light.
+    #[test]
+    fn standing_higher_sees_the_light_longer() {
+        let mut light = ball();
+        // from the side, so the equator is the terminator
+        light.direction = -Vec3::X;
+        let (middle, radius) = light.blocked_by.expect("a ball");
+        // a little round the back, where the ground has lost it. Round the
+        // terminator and not straight down-sun: the shadow behind a ball is
+        // a column that goes on for ever, so a point on that line is in it
+        // however high it stands.
+        let round = Vec3::new(-0.3f32, 1.0, 0.0).normalize();
+        let under = middle + round * radius;
+
+        assert_eq!(light.reaches(under), 0.0, "the ground still has the sun");
+
+        let mut was = 0.0;
+
+        for up in [1.0f32, 5.0, 20.0, 60.0] {
+            let now = light.reaches(middle + round * (radius + up));
+
+            assert!(
+                now >= was,
+                "{} up has {} of the light where lower had {}",
+                up,
+                now,
+                was
+            );
+
+            was = now;
+        }
+
+        assert_eq!(was, 1.0, "sixty metres up is still in the ball's shadow");
+    }
+
+    /// Spec 0121: a point out past the ball loses the light only when the
+    /// ball is between it and the light, which is an eclipse.
+    #[test]
+    fn a_body_out_past_the_ball_is_eclipsed() {
+        let light = ball();
+        let (middle, radius) = light.blocked_by.expect("a ball");
+        let out = radius * 7.0;
+
+        // under the ball with the light overhead: in its shadow
+        assert_eq!(
+            light.reaches(middle - Vec3::Y * out),
+            0.0,
+            "a body behind the ball is in the sun"
+        );
+        // over it: nothing in the way at all
+        assert_eq!(
+            light.reaches(middle + Vec3::Y * out),
+            1.0,
+            "a body between the ball and the light is eclipsed"
+        );
+        // and off to the side, clear of the shadow's own column
+        assert_eq!(
+            light.reaches(middle + Vec3::X * out - Vec3::Y * out),
+            1.0,
+            "a body beside the ball's shadow is in it"
+        );
     }
 }
