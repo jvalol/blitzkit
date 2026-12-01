@@ -336,6 +336,9 @@ struct VertexOutput {
     /// Where in the texture's alpha this surface begins, and how much
     /// further it takes to arrive. Spec 0119.
     @location(8) cut: vec2<f32>,
+    /// The most this surface's alpha may be multiplied by where a ray
+    /// crosses it edge-on. Spec 0120.
+    @location(9) slant: f32,
     /// The same clip position again, as a varying, for spec 0092.
     ///
     /// `@builtin(position)` arrives at a fragment already divided through and
@@ -361,6 +364,7 @@ fn vs_main(
     @location(9) specular: f32,
     @location(10) glow: f32,
     @location(11) cut: vec2<f32>,
+    @location(12) slant: f32,
 ) -> VertexOutput {
     // **The eye comes off here and not on the CPU.** An instance is written
     // where it stands, so a kept run can be written once and drawn for as
@@ -381,6 +385,7 @@ fn vs_main(
     out.specular = specular;
     out.glow = glow;
     out.cut = cut;
+    out.slant = slant;
     out.clip = out.clip_position;
     return out;
 }
@@ -833,11 +838,31 @@ fn cut_alpha(sampled: f32, at: f32, over: f32) -> f32 {
     return saturate((sampled - at) / max(over, 1e-6));
 }
 
+// How much more of a surface a ray crossing it here goes through than one
+// crossing it square on. Spec 0120.
+//
+// One over how square it is to the eye, which is the path through a thin
+// shell, capped at what the instance asked for: a ray exactly along the
+// surface is inside it for ever and nothing wants that. A `slant` of one
+// gives one back for every angle there is, so a surface that asks for
+// nothing is untouched.
+fn through(normal: vec3<f32>, world_position: vec3<f32>, slant: f32) -> f32 {
+    let to_viewer = normalize(uniforms.camera_position.xyz - world_position);
+    let square = max(abs(dot(normalize(normal), to_viewer)), 1.0 / max(slant, 1.0));
+
+    return min(1.0 / square, max(slant, 1.0));
+}
+
 @fragment
 fn fs_cutout(in: VertexOutput) {
     // cut first, so a surface that casts a shadow casts the shape it is
     // actually drawn in, and read the same way `fs_main` reads it so the
     // two halves of a cut-out cannot say different things
+    //
+    // **And spec 0120's slant is deliberately not read here.** How deep a
+    // surface is to your eye is a thing about your eye, and a shadow is
+    // not: a shape that thickened as you walked round it would carry that
+    // walk onto the ground as a moving shadow.
     let read = textureSample(surface_texture, surface_sampler, in.uv);
     let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
 
@@ -1032,8 +1057,9 @@ fn lit_surface(in: VertexOutput) -> Lit {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let surface = lit_surface(in);
+    let deep = through(in.normal, in.world_position, in.slant);
 
-    return vec4<f32>(surface.shaded, surface.base.a);
+    return vec4<f32>(surface.shaded, saturate(surface.base.a * deep));
 }
 
 // Spec 0086: what stands behind everything is not a surface the sun falls on.
@@ -1058,8 +1084,9 @@ fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
     let read = textureSample(surface_texture, surface_sampler, in.uv);
     let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
     let base = in.color * sampled;
+    let deep = through(in.normal, in.world_position, in.slant);
 
-    return vec4<f32>(base.rgb * uniforms.ambient.rgb, base.a);
+    return vec4<f32>(base.rgb * uniforms.ambient.rgb, saturate(base.a * deep));
 }
 
 // Spec 0075: water, which answers the angle you look at it and how much of it

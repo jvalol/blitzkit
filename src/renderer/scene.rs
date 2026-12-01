@@ -92,6 +92,28 @@ pub struct Instance {
     /// `Cut::WHOLE` is the picture itself and is what every surface in every
     /// game had before this, so not one pixel moved when it arrived.
     pub cut: Cut,
+    /// How much more of this surface a ray that crosses it edge-on goes
+    /// through than one that crosses it square. Spec 0120.
+    ///
+    /// **Because a shell of air is thin in front of you and deep at its
+    /// own limb.** A sphere drawn at a flat alpha reads as a bubble of
+    /// tinted glass: every part of it the same, and its edge no different
+    /// from its middle. What makes a planet look like it has air round it
+    /// is that the edge is bright, and the edge is bright because a ray
+    /// that grazes the shell is inside it for a long way.
+    ///
+    /// The alpha is multiplied by `1 / cos`, where cos is how square the
+    /// surface is to your eye, and this is the most that may come to. One
+    /// is no change at all, which is what every surface in every game had
+    /// before this.
+    ///
+    /// **Per instance and not per mesh, where spec 0075's water is per
+    /// mesh.** That one had to be: it makes alpha mean a thickness, and
+    /// the arcade draws its grass see-through, so a blade edge-on from
+    /// nearly everywhere turned the whole field grey. A number that
+    /// defaults to one asks nothing of anybody and is read by whoever
+    /// wants it.
+    pub slant: f32,
 }
 
 unsafe impl bytemuck::Pod for Instance {}
@@ -182,7 +204,8 @@ impl Instance {
             8 => Float32,
             9 => Float32,
             10 => Float32,
-            11 => Float32x2
+            11 => Float32x2,
+            12 => Float32
         ],
     };
 
@@ -202,6 +225,8 @@ impl Instance {
 
     /// A surface that is the whole of its picture. Spec 0119.
     pub const DEFAULT_CUT: Cut = Cut::WHOLE;
+    /// And no edge-on thickening, per spec 0120.
+    pub const NO_SLANT: f32 = 1.0;
 
     /// Whether this one is drawn see-through. Any alpha short of full is, so a
     /// game asks for translucency by dimming the alpha of its color and nothing
@@ -278,6 +303,7 @@ impl Instance {
             specular: Self::DEFAULT_SPECULAR,
             glow: Self::DEFAULT_GLOW,
             cut: Self::DEFAULT_CUT,
+            slant: Self::NO_SLANT,
         }
     }
 
@@ -290,6 +316,23 @@ impl Instance {
     /// `the_cut_is_the_same_formula_in_the_shader`.
     pub fn cuts(&self, sampled: f32) -> f32 {
         ((sampled - self.cut.at) / self.cut.over.max(1e-6)).clamp(0.0, 1.0)
+    }
+
+    /// How much more of this surface a ray meeting it at `square` goes
+    /// through than one meeting it head on, per spec 0120.
+    ///
+    /// `square` is how square the surface is to your eye, which is the
+    /// cosine of the angle between its normal and the way back to you, and
+    /// one of those is the same as the other backwards.
+    ///
+    /// **The other copy is `through` in `mesh.wgsl`**, which is where it
+    /// actually runs; this is here so the arithmetic can be asked
+    /// questions without a GPU. The two are held together by
+    /// `the_slant_is_the_same_formula_in_the_shader`.
+    pub fn deepens(&self, square: f32) -> f32 {
+        let most = self.slant.max(1.0);
+
+        (1.0 / square.abs().max(1.0 / most)).min(most)
     }
 
     /// The upper three by three of this instance's transform.
@@ -769,6 +812,33 @@ impl Scene {
         shininess: f32,
     ) {
         self.push_textured(mesh, TextureId::WHITE, transform, color, shininess);
+    }
+
+    /// The same, for a surface that is deeper to a ray crossing it edge-on
+    /// than to one crossing it square. Spec 0120.
+    ///
+    /// `slant` is the most its alpha may be multiplied by, and one is no
+    /// change.
+    pub fn push_slanted(
+        &mut self,
+        mesh: MeshId,
+        transform: &Transform,
+        color: Vec4,
+        shininess: f32,
+        slant: f32,
+    ) {
+        let into = if self.into_reflections {
+            &mut self.reflected
+        } else {
+            &mut self.instances
+        };
+
+        let mut instance = Instance::new(transform, color, shininess);
+        instance.slant = slant;
+
+        into.entry((mesh, TextureId::WHITE, TextureId::FLAT))
+            .or_default()
+            .push(instance);
     }
 
     /// Puts `mesh` behind everything else, round the eye, at whatever size
@@ -2754,14 +2824,18 @@ mod tests {
     #[test]
     fn an_instance_is_small() {
         // four tightly packed columns, a color, a shininess, a strength, a
-        // glow, and spec 0119's two.
-        assert_eq!(std::mem::size_of::<Instance>(), 48 + 16 + 4 + 4 + 4 + 4 + 4);
+        // glow, spec 0119's two and spec 0120's one.
+        assert_eq!(
+            std::mem::size_of::<Instance>(),
+            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4
+        );
         assert!(std::mem::size_of::<Instance>() <= 88);
         assert_eq!(std::mem::offset_of!(Instance, color), 48);
         assert_eq!(std::mem::offset_of!(Instance, shininess), 64);
         assert_eq!(std::mem::offset_of!(Instance, specular), 68);
         assert_eq!(std::mem::offset_of!(Instance, glow), 72);
         assert_eq!(std::mem::offset_of!(Instance, cut), 76);
+        assert_eq!(std::mem::offset_of!(Instance, slant), 84);
 
         let attributes = Instance::DESC.attributes;
         assert_eq!(attributes[3].offset, 36);
@@ -2770,6 +2844,7 @@ mod tests {
         assert_eq!(attributes[6].offset, 68);
         assert_eq!(attributes[7].offset, 72);
         assert_eq!(attributes[8].offset, 76);
+        assert_eq!(attributes[9].offset, 84);
         assert_eq!(Instance::DESC.array_stride, Instance::SIZE);
     }
 
@@ -2848,6 +2923,81 @@ mod tests {
             4,
             "the cut is written in {} places and not its definition and three uses",
             source.matches("cut_alpha(").count()
+        );
+    }
+
+    /// Spec 0120: a surface with no slant asked of it is the alpha it has,
+    /// at every angle there is.
+    ///
+    /// **The control is the whole of why the default is one and not
+    /// nought.** Every surface in every game carries this field now, and a
+    /// term that did anything at all at its default would have moved all
+    /// twenty-nine pictures here and every one in the games.
+    #[test]
+    fn a_surface_with_no_slant_asked_of_it_is_the_alpha_it_has() {
+        let instance = Instance::new(&Transform::new(), Vec4::ONE, 32.0);
+
+        assert_eq!(instance.slant, Instance::NO_SLANT);
+
+        for step in 0..=20 {
+            let square = step as f32 / 20.0;
+
+            assert_eq!(
+                instance.deepens(square),
+                1.0,
+                "a surface asking for nothing deepens by {} at {}",
+                instance.deepens(square),
+                square
+            );
+        }
+    }
+
+    /// Spec 0120: and one that asks goes as one over how square it is,
+    /// up to what it asked for.
+    #[test]
+    fn a_slanted_surface_is_as_deep_as_the_ray_is_long() {
+        let mut instance = Instance::new(&Transform::new(), Vec4::ONE, 32.0);
+        instance.slant = 8.0;
+
+        // square on, it is itself
+        assert!((instance.deepens(1.0) - 1.0).abs() < 1e-6);
+        // at sixty degrees off, a ray is through twice as much of it
+        assert!((instance.deepens(0.5) - 2.0).abs() < 1e-6);
+        // and a ray along the surface is inside it for ever, which is what
+        // the cap is for
+        assert_eq!(instance.deepens(0.0), 8.0);
+        assert_eq!(instance.deepens(0.01), 8.0);
+        // the sign of it is nothing: the far side of a shell is as deep as
+        // the near one
+        assert_eq!(instance.deepens(-0.5), instance.deepens(0.5));
+    }
+
+    /// Spec 0120: the slant is one formula in two places and is read in
+    /// two of the three fragment entry points.
+    ///
+    /// **Not the third.** `fs_cutout` is the shadow prepass, and how deep
+    /// a surface is to your eye is a thing about your eye: a shape that
+    /// thickened as you walked round it would carry that walk onto the
+    /// ground.
+    #[test]
+    fn the_slant_is_the_same_formula_in_the_shader() {
+        let source = crate::shaders::MESH;
+
+        assert!(
+            source.contains("fn through(normal: vec3<f32>, world_position: vec3<f32>, slant: f32)"),
+            "the shader has no through"
+        );
+        assert!(
+            source.contains("return min(1.0 / square, max(slant, 1.0));"),
+            "the shader's slant is not the formula `deepens` runs"
+        );
+        // with a space in front of it, since `depth_through` is spec
+        // 0098's and ends in the same letters
+        assert_eq!(
+            source.matches(" through(").count(),
+            3,
+            "the slant is read in {} places and not its definition and two uses",
+            source.matches(" through(").count()
         );
     }
 
