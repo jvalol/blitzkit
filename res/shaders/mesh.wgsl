@@ -290,7 +290,7 @@ const BLOCKED_SOFT: f32 = 0.012;
 // comes to the sign of `normal . to_light`, which is night; over it, the
 // light under that point's own horizon, dip and all; on a wall facing a sun
 // that is under the horizon, the planet; and out past it, an eclipse.
-fn the_world_in_the_way(world_position: vec3<f32>, to_light: vec3<f32>) -> f32 {
+fn the_world_in_the_way(world_position: vec3<f32>, to_light: vec3<f32>, band: f32) -> f32 {
     let radius = uniforms.light_blocked_by.w;
     if radius <= 0.0 {
         return 1.0;
@@ -306,7 +306,7 @@ fn the_world_in_the_way(world_position: vec3<f32>, to_light: vec3<f32>) -> f32 {
 
     // and how far off the ray that middle stands
     let off = sqrt(max(dot(toward, toward) - along * along, 0.0));
-    let soft = radius * BLOCKED_SOFT;
+    let soft = radius * band;
 
     return clamp((off - (radius - soft)) / (2.0 * soft), 0.0, 1.0);
 }
@@ -891,6 +891,22 @@ fn cut_alpha(sampled: f32, at: f32, over: f32) -> f32 {
 // shells was.
 const AIR_STEPS: i32 = 16;
 
+// How wide the air's own terminator is, as a share of the world's radius.
+//
+// **Twilight, where a shadow on a wall is an edge.** Spec 0121's
+// `BLOCKED_SOFT` stands in for the sun being half a degree wide, which on a
+// wall is a band a few centimetres across. Air is not a wall: the sun goes
+// on lighting the sky for a long while after it has left the ground, and on
+// Earth civil twilight reaches about six degrees past the terminator, which
+// is a tenth of the radius.
+//
+// It also buys the sampling. Sixteen steps crossing a hard edge flip one
+// whole sample's worth at a time, which drew the terminator as sixteen
+// concentric arcs: the first thing anybody would call banding, in the one
+// place this spec exists to take banding out. A band wider than the step
+// spreads each flip over several of them.
+const AIR_TWILIGHT: f32 = 0.10;
+
 // Where a ray from the eye meets a ball, as the two distances along it.
 //
 // `x` is where it goes in and `y` where it comes out, and `y` under `x` is a
@@ -956,9 +972,17 @@ fn the_air_along(way: vec3<f32>, tint: vec4<f32>) -> vec4<f32> {
         let up = clamp((length(at - middle) - ground) / top, 0.0, 1.0);
         let air = textureSampleLevel(surface_texture, surface_sampler, vec2<f32>(up, 0.5), 0.0);
         let here = air.a * step;
+        // **And the sun at this sample, not at the surface.** Spec 0122
+        // asked once for the fragment, on the grounds that the air is thin
+        // against the distances spec 0121's test is about. It is not: this
+        // air is half as deep as its world is round, so the one point the
+        // question was asked at was the sphere's own near face, 168 metres
+        // in front of the ground, and its terminator cut a clean arc across
+        // the planet's lit face. Jake saw it as a shadow opposite the sun.
+        let lit = the_world_in_the_way(at, -uniforms.light_direction.xyz, AIR_TWILIGHT);
 
         deep = deep + here;
-        lent = lent + air.rgb * here;
+        lent = lent + air.rgb * here * lit;
     }
 
     if deep <= 0.0 {
@@ -1093,7 +1117,7 @@ fn lit_surface(in: VertexOutput) -> Lit {
         // a ball. It dims what the light gives and never the ambient fill,
         // the fill being the sky and not the sun: the same line spec 0029
         // draws for a shadow.
-        the_world_in_the_way(in.world_position, to_light),
+        the_world_in_the_way(in.world_position, to_light, BLOCKED_SOFT),
     );
 
     // the instance color tints what is sampled rather than replacing it
@@ -1187,17 +1211,14 @@ fn lit_surface(in: VertexOutput) -> Lit {
 // the game's business and not this function's.
 fn the_air_here(in: VertexOutput) -> vec4<f32> {
     let way = normalize(in.world_position - uniforms.camera_position.xyz);
-    let air = the_air_along(way, in.color);
-    // **And the only light on it is whether the world is in the way**, per
-    // spec 0121, asked once for the fragment rather than once a sample,
-    // the air being thin against the distances that test is about. What
-    // colour daylight makes the air is the game's, the same as it is for
-    // every other thing hung in its sky: shading it again here is the
-    // scene's whole sun on top of a colour that already had it, which the
-    // first build did and which read as a blue shroud over the planet.
-    let lit = the_world_in_the_way(in.world_position, -uniforms.light_direction.xyz);
 
-    return vec4<f32>(air.rgb * lit, air.a);
+    // **And the only light on it is whether the world is in the way**, per
+    // spec 0121, asked inside the integral at each sample. What colour
+    // daylight makes the air is the game's, the same as it is for every
+    // other thing hung in its sky: shading it again here is the scene's
+    // whole sun on top of a colour that already had it, which the first
+    // build did and which read as a blue shroud over the planet.
+    return the_air_along(way, in.color);
 }
 
 @fragment

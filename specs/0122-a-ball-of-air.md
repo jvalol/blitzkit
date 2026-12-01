@@ -71,14 +71,31 @@ share of the depth, so a ray that grazes the top is the colour of the top
 and one that goes to the ground is mostly the colour of the bottom.
 
 **The only light on it is whether the world is in the way**, per spec 0121,
-tested once for the fragment rather than once a sample, since the air is
-thin against the distances that test is about. Nothing else: no ambient, no
-diffuse, no sun's own colour. What colour daylight makes the air is the
+tested at each sample's own place inside the integral. Nothing else: no
+ambient, no diffuse, no sun's own colour. What colour daylight makes the air is the
 game's, carried in the picture and the instance's tint, the same as it is
 for every other thing a game hangs in its sky. The first build shaded it
 again here, which put the scene's whole sun on top of a colour that already
 had it: the planet went slate blue and its ground barely showed through
 eight per cent of cover.
+
+**At each sample and not once for the fragment.** It was once, on the
+grounds that the air is thin against the distances spec 0121's test is
+about. It is not: an atmosphere worth drawing is a fair share of its
+world's radius, so the one place the question was asked at was the
+sphere's own near face, a whole atmosphere's height in front of the
+ground, and its terminator cut a clean arc across the planet's lit face.
+Jake saw it as a shadow opposite the sun.
+
+**And the air's terminator is twilight, where a wall's is an edge.**
+`BLOCKED_SOFT` stands in for the sun being half a degree wide, which on a
+wall is a band a few centimetres across; the sun goes on lighting a sky
+long after it has left the ground, and on Earth civil twilight reaches
+about six degrees past the terminator. `AIR_TWILIGHT` is a tenth of the
+radius. It also buys the sampling: a hard edge crossed by sixteen steps
+flips one whole sample's worth at a time, which drew the terminator as
+sixteen concentric arcs, which is banding in the one spec that exists to
+take banding out.
 
 **Sampled and not solved.** A density that falls as a power of the height
 left has no closed form worth having, so the ray is cut into `AIR_STEPS`

@@ -3027,6 +3027,14 @@ mod tests {
             "the air is lit in {} places and not its definition and two uses",
             source.matches("the_air_here(").count()
         );
+        // and the sun is asked inside the integral, at a sample's own place,
+        // with the air's own twilight rather than a wall's edge
+        assert!(
+            source.contains(
+                "let lit = the_world_in_the_way(at, -uniforms.light_direction.xyz, AIR_TWILIGHT);"
+            ),
+            "the air asks the sun somewhere other than at each sample"
+        );
     }
 
     /// Spec 0121: the shader works the blocking ball out the same way
@@ -3043,7 +3051,7 @@ mod tests {
 
         assert!(
             source.contains(
-                "fn the_world_in_the_way(world_position: vec3<f32>, to_light: vec3<f32>)"
+                "fn the_world_in_the_way(world_position: vec3<f32>, to_light: vec3<f32>, band: f32)"
             ),
             "the shader has no blocking ball"
         );
