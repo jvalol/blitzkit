@@ -814,14 +814,17 @@ impl Scene {
         self.push_textured(mesh, TextureId::WHITE, transform, color, shininess);
     }
 
-    /// The same, for a surface that is deeper to a ray crossing it edge-on
-    /// than to one crossing it square. Spec 0120.
+    /// A surface that is deeper to a ray crossing it edge-on than to one
+    /// crossing it square. Spec 0120.
     ///
     /// `slant` is the most its alpha may be multiplied by, and one is no
-    /// change.
+    /// change. Textured, since what wants this is a run of shells with a
+    /// colour and a thickness each, and a picture is where per-vertex
+    /// things live in this engine.
     pub fn push_slanted(
         &mut self,
         mesh: MeshId,
+        texture: TextureId,
         transform: &Transform,
         color: Vec4,
         shininess: f32,
@@ -836,7 +839,7 @@ impl Scene {
         let mut instance = Instance::new(transform, color, shininess);
         instance.slant = slant;
 
-        into.entry((mesh, TextureId::WHITE, TextureId::FLAT))
+        into.entry((mesh, texture, TextureId::FLAT))
             .or_default()
             .push(instance);
     }
