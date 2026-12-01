@@ -113,7 +113,7 @@ pub struct Instance {
     /// nearly everywhere turned the whole field grey. A number that
     /// defaults to one asks nothing of anybody and is read by whoever
     /// wants it.
-    pub slant: f32,
+    pub air: f32,
 }
 
 unsafe impl bytemuck::Pod for Instance {}
@@ -225,8 +225,14 @@ impl Instance {
 
     /// A surface that is the whole of its picture. Spec 0119.
     pub const DEFAULT_CUT: Cut = Cut::WHOLE;
-    /// And no edge-on thickening, per spec 0120.
-    pub const NO_SLANT: f32 = 1.0;
+    /// And not the ball of air, which is all of them but one. Spec 0122.
+    ///
+    /// **This field was spec 0120's `slant`**, which thickened a surface
+    /// the more edge-on it was and existed so that a stack of shells could
+    /// stand in for an atmosphere. 0122 draws the atmosphere as one surface
+    /// and works the depth out from the ray, so the stack is gone and the
+    /// field is the flag that says which surface is the air.
+    pub const NOT_AIR: f32 = 0.0;
 
     /// Whether this one is drawn see-through. Any alpha short of full is, so a
     /// game asks for translucency by dimming the alpha of its color and nothing
@@ -303,7 +309,7 @@ impl Instance {
             specular: Self::DEFAULT_SPECULAR,
             glow: Self::DEFAULT_GLOW,
             cut: Self::DEFAULT_CUT,
-            slant: Self::NO_SLANT,
+            air: Self::NOT_AIR,
         }
     }
 
@@ -316,23 +322,6 @@ impl Instance {
     /// `the_cut_is_the_same_formula_in_the_shader`.
     pub fn cuts(&self, sampled: f32) -> f32 {
         ((sampled - self.cut.at) / self.cut.over.max(1e-6)).clamp(0.0, 1.0)
-    }
-
-    /// How much more of this surface a ray meeting it at `square` goes
-    /// through than one meeting it head on, per spec 0120.
-    ///
-    /// `square` is how square the surface is to your eye, which is the
-    /// cosine of the angle between its normal and the way back to you, and
-    /// one of those is the same as the other backwards.
-    ///
-    /// **The other copy is `through` in `mesh.wgsl`**, which is where it
-    /// actually runs; this is here so the arithmetic can be asked
-    /// questions without a GPU. The two are held together by
-    /// `the_slant_is_the_same_formula_in_the_shader`.
-    pub fn deepens(&self, square: f32) -> f32 {
-        let most = self.slant.max(1.0);
-
-        (1.0 / square.abs().max(1.0 / most)).min(most)
     }
 
     /// The upper three by three of this instance's transform.
@@ -427,6 +416,9 @@ pub struct Scene {
     glass: Vec<Glass>,
     /// And the surfaces that look at them. Spec 0098.
     lenses: Vec<Lens>,
+    /// The ball of air this frame has, as its middle, its ground's reach
+    /// and how far the air goes past that. Spec 0122.
+    air_ball: Option<(Vec3, f32, f32)>,
     /// The sky, or whatever stands behind everything. Spec 0086.
     backdrop: Option<Backdrop>,
     /// What a game handed over once rather than every frame, per spec 0058.
@@ -571,6 +563,7 @@ impl Scene {
         self.mirrors.clear();
         self.glass.clear();
         self.lenses.clear();
+        self.air_ball = None;
         self.backdrop = None;
         self.turned = Turned::default();
         self.lost_its_cast = None;
@@ -814,21 +807,28 @@ impl Scene {
         self.push_textured(mesh, TextureId::WHITE, transform, color, shininess);
     }
 
-    /// A surface that is deeper to a ray crossing it edge-on than to one
-    /// crossing it square. Spec 0120.
+    /// Draws `mesh` as the ball of air round a world. Spec 0122.
     ///
-    /// `slant` is the most its alpha may be multiplied by, and one is no
-    /// change. Textured, since what wants this is a run of shells with a
-    /// colour and a thickness each, and a picture is where per-vertex
-    /// things live in this engine.
-    pub fn push_slanted(
+    /// **One surface and not a stack of them.** What is drawn is the air's
+    /// own outer sphere, two sided so it is there whether you stand inside
+    /// the air or outside it, and what each fragment returns is the column
+    /// along its own ray: where the ray enters the air, where it leaves,
+    /// and the ground if the ground is in the way.
+    ///
+    /// `texture` is the air by height, one row, read at the height of each
+    /// sample: rgb is what that air lends and alpha is how much of it there
+    /// is per metre. `tint` multiplies both.
+    ///
+    /// `ball` is where the world's middle is and how far its ground
+    /// reaches; `top` is how far the air reaches past that.
+    pub fn air(
         &mut self,
         mesh: MeshId,
         texture: TextureId,
         transform: &Transform,
-        color: Vec4,
-        shininess: f32,
-        slant: f32,
+        tint: Vec4,
+        ball: (Vec3, f32),
+        top: f32,
     ) {
         let into = if self.into_reflections {
             &mut self.reflected
@@ -836,12 +836,19 @@ impl Scene {
             &mut self.instances
         };
 
-        let mut instance = Instance::new(transform, color, shininess);
-        instance.slant = slant;
+        let mut instance = Instance::new(transform, tint, 0.0);
+        instance.air = 1.0;
 
         into.entry((mesh, texture, TextureId::FLAT))
             .or_default()
             .push(instance);
+
+        self.air_ball = Some((ball.0, ball.1, top));
+    }
+
+    /// The ball of air this frame has, if it has one. Spec 0122.
+    pub fn ball_of_air(&self) -> Option<(Vec3, f32, f32)> {
+        self.air_ball
     }
 
     /// Puts `mesh` behind everything else, round the eye, at whatever size
@@ -2838,7 +2845,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Instance, specular), 68);
         assert_eq!(std::mem::offset_of!(Instance, glow), 72);
         assert_eq!(std::mem::offset_of!(Instance, cut), 76);
-        assert_eq!(std::mem::offset_of!(Instance, slant), 84);
+        assert_eq!(std::mem::offset_of!(Instance, air), 84);
 
         let attributes = Instance::DESC.attributes;
         assert_eq!(attributes[3].offset, 36);
@@ -2929,78 +2936,96 @@ mod tests {
         );
     }
 
-    /// Spec 0120: a surface with no slant asked of it is the alpha it has,
-    /// at every angle there is.
+    /// Spec 0122: a scene given no ball of air is the scene it was.
     ///
-    /// **The control is the whole of why the default is one and not
-    /// nought.** Every surface in every game carries this field now, and a
-    /// term that did anything at all at its default would have moved all
-    /// twenty-nine pictures here and every one in the games.
+    /// **The control is the whole of why `NOT_AIR` is nought.** Every
+    /// surface in every game carries this field, and a flag that did
+    /// anything at all at its default would have moved every picture here
+    /// and every one in the games.
     #[test]
-    fn a_surface_with_no_slant_asked_of_it_is_the_alpha_it_has() {
-        let instance = Instance::new(&Transform::new(), Vec4::ONE, 32.0);
+    fn a_scene_with_no_air_is_the_scene_it_was() {
+        let mut scene = Scene::new();
+        scene.push(MeshId(0), &Transform::new());
+        scene.push_colored(MeshId(1), &Transform::new(), Vec4::ONE);
 
-        assert_eq!(instance.slant, Instance::NO_SLANT);
+        assert_eq!(scene.ball_of_air(), None, "a scene nobody asked has air");
 
-        for step in 0..=20 {
-            let square = step as f32 / 20.0;
-
-            assert_eq!(
-                instance.deepens(square),
-                1.0,
-                "a surface asking for nothing deepens by {} at {}",
-                instance.deepens(square),
-                square
-            );
+        for ((mesh, _, _), run) in scene.instances.iter() {
+            for instance in run {
+                assert_eq!(
+                    instance.air,
+                    Instance::NOT_AIR,
+                    "mesh {} is drawn as air",
+                    mesh.0
+                );
+            }
         }
+
+        // and one that does ask names its ball and flags only its own
+        scene.air(
+            MeshId(2),
+            TextureId::WHITE,
+            &Transform::new(),
+            Vec4::ONE,
+            (Vec3::new(0.0, -300.0, 0.0), 300.0),
+            60.0,
+        );
+
+        assert_eq!(
+            scene.ball_of_air(),
+            Some((Vec3::new(0.0, -300.0, 0.0), 300.0, 60.0))
+        );
+
+        let aired = scene
+            .instances
+            .iter()
+            .filter(|(_, run)| run.iter().any(|one| one.air > 0.0))
+            .count();
+
+        assert_eq!(aired, 1, "{} runs are drawn as air and not one", aired);
     }
 
-    /// Spec 0120: and one that asks goes as one over how square it is,
-    /// up to what it asked for.
-    #[test]
-    fn a_slanted_surface_is_as_deep_as_the_ray_is_long() {
-        let mut instance = Instance::new(&Transform::new(), Vec4::ONE, 32.0);
-        instance.slant = 8.0;
-
-        // square on, it is itself
-        assert!((instance.deepens(1.0) - 1.0).abs() < 1e-6);
-        // at sixty degrees off, a ray is through twice as much of it
-        assert!((instance.deepens(0.5) - 2.0).abs() < 1e-6);
-        // and a ray along the surface is inside it for ever, which is what
-        // the cap is for
-        assert_eq!(instance.deepens(0.0), 8.0);
-        assert_eq!(instance.deepens(0.01), 8.0);
-        // the sign of it is nothing: the far side of a shell is as deep as
-        // the near one
-        assert_eq!(instance.deepens(-0.5), instance.deepens(0.5));
-    }
-
-    /// Spec 0120: the slant is one formula in two places and is read in
-    /// two of the three fragment entry points.
+    /// Spec 0122: the shader works the column out the same way
+    /// `lighting::through_air` does.
     ///
-    /// **Not the third.** `fs_cutout` is the shadow prepass, and how deep
-    /// a surface is to your eye is a thing about your eye: a shape that
-    /// thickened as you walked round it would carry that walk onto the
-    /// ground.
+    /// **Two copies that cannot be run against each other.** One is on the
+    /// GPU and one is not, the same gap spec 0121's ball has, so what this
+    /// can say is that both cut the ray into the same number of pieces,
+    /// both find a ball the same way, and both return a cover rather than a
+    /// sum of alphas.
     #[test]
-    fn the_slant_is_the_same_formula_in_the_shader() {
+    fn the_shader_and_the_ball_of_air_agree() {
         let source = crate::shaders::MESH;
 
         assert!(
-            source.contains("fn through(normal: vec3<f32>, world_position: vec3<f32>, slant: f32)"),
-            "the shader has no through"
+            source.contains(&format!(
+                "const AIR_STEPS: i32 = {};",
+                crate::lighting::AIR_STEPS
+            )),
+            "the shader cuts the ray into some other number of pieces than {}",
+            crate::lighting::AIR_STEPS
         );
         assert!(
-            source.contains("return min(1.0 / square, max(slant, 1.0));"),
-            "the shader's slant is not the formula `deepens` runs"
+            source.contains("return vec2<f32>(along - reach, along + reach);"),
+            "the shader finds a ball some other way than `through_a_ball` does"
         );
-        // with a space in front of it, since `depth_through` is spec
-        // 0098's and ends in the same letters
+        assert!(
+            source.contains("1.0 - exp(-deep * tint.a)"),
+            "the shader returns something other than a cover"
+        );
+        // the column is cut at the ground, which is the half that reads as
+        // haze over the planet rather than through it
+        assert!(
+            source.contains("let land = through_a_ball(way, middle, ground);"),
+            "the shader does not cut the column at the ground"
+        );
+        // one answer, asked by both entry points that draw a surface: the
+        // air is a sky mesh in xanadu and need not be in the next game
         assert_eq!(
-            source.matches(" through(").count(),
+            source.matches("the_air_here(").count(),
             3,
-            "the slant is read in {} places and not its definition and two uses",
-            source.matches(" through(").count()
+            "the air is lit in {} places and not its definition and two uses",
+            source.matches("the_air_here(").count()
         );
     }
 
@@ -3044,11 +3069,13 @@ mod tests {
             "the shader softens by something other than {}",
             crate::lighting::BLOCKED_SOFT
         );
-        // read in one place, which is the sun's own term
+        // read in two places: the sun's own term on a surface, and spec
+        // 0122's air, which asks once for the fragment rather than once a
+        // sample
         assert_eq!(
             source.matches("the_world_in_the_way(").count(),
-            2,
-            "the ball is read in {} places and not its definition and one use",
+            3,
+            "the ball is read in {} places and not its definition and two uses",
             source.matches("the_world_in_the_way(").count()
         );
     }
@@ -3084,6 +3111,8 @@ mod tests {
                 "light_color: vec4<f32>",
                 "ambient: vec4<f32>",
                 "light_blocked_by: vec4<f32>",
+                "air_ball: vec4<f32>",
+                "air_top: vec4<f32>",
                 "light_view_projection: mat4x4<f32>",
             ] {
                 assert!(
@@ -3103,6 +3132,8 @@ mod tests {
                 "light_color",
                 "ambient",
                 "light_blocked_by",
+                "air_ball",
+                "air_top",
                 "light_view_projection",
             ] {
                 let at = block.find(field).expect("the field is there");

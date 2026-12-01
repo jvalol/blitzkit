@@ -685,6 +685,7 @@ impl Renderer {
                 &[],
                 &shadow::default_bounds(),
                 true,
+                None,
             )]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -3059,6 +3060,7 @@ impl Renderer {
                 scene.spot_lights(),
                 &self.scene_bounds,
                 self.contact_shadows,
+                scene.ball_of_air(),
             )]),
         );
         self.queue.write_buffer(
@@ -5278,6 +5280,15 @@ struct SceneUniform {
     /// middle and w its radius. A radius at or under nought is none, which
     /// is every light until a game says otherwise.
     light_blocked_by: [f32; 4],
+    /// The ball of air this frame has, per spec 0122: xyz is its middle, with
+    /// the eye off it, and w is how far the ground reaches. A reach at or
+    /// under nought is no air at all.
+    air_ball: [f32; 4],
+    /// x is how far the air goes above the ground, and nothing else is read.
+    /// Its own field rather than packed beside the reach because the ground's
+    /// reach and the air's top are two questions that happen to have near
+    /// answers, and a shared field moves both when one changes.
+    air_top: [f32; 4],
     /// World to the light's clip space, for the shadow map.
     light_view_projection: [f32; 16],
     /// x is how many of the lamps below are real. The rest is padding, because
@@ -5310,6 +5321,7 @@ impl SceneUniform {
         spots: &[crate::lighting::SpotLight],
         bounds: &Aabb,
         contact_shadows: bool,
+        air: Option<(glam::Vec3, f32, f32)>,
     ) -> Self {
         // everything with a position in it is handed over relative to this,
         // per spec 0051, and every matrix that used to take a world position
@@ -5353,6 +5365,18 @@ impl SceneUniform {
             // would stand a camera's distance from where it is.
             light_blocked_by: match light.blocked_by {
                 Some((middle, radius)) if radius > 0.0 => (middle - eye).extend(radius).to_array(),
+                _ => [0.0; 4],
+            },
+            // **The eye comes off this too**, the same as the blocking ball
+            // above it. Spec 0051.
+            air_ball: match air {
+                Some((middle, ground, _)) if ground > 0.0 => {
+                    (middle - eye).extend(ground).to_array()
+                }
+                _ => [0.0; 4],
+            },
+            air_top: match air {
+                Some((_, ground, top)) if ground > 0.0 => [top, 0.0, 0.0, 0.0],
                 _ => [0.0; 4],
             },
             light_view_projection: (shadow::light_view_projection(light.direction, bounds)
@@ -7838,11 +7862,11 @@ mod uniform_tests {
         // a uniform block wants each field on a 16 byte boundary
         assert_eq!(
             std::mem::size_of::<SceneUniform>(),
-            64 + 16 * 5 + 64 + 16 + 32 * MAX_POINT_LIGHTS + 16 + 128 * MAX_SPOT_LIGHTS + 16 + 16
+            64 + 16 * 7 + 64 + 16 + 32 * MAX_POINT_LIGHTS + 16 + 128 * MAX_SPOT_LIGHTS + 16 + 16
         );
         assert_eq!(
             std::mem::offset_of!(SceneUniform, light_view_projection),
-            144
+            176
         );
         assert_eq!(std::mem::offset_of!(SceneUniform, camera_position), 64);
         assert_eq!(std::mem::offset_of!(SceneUniform, light_direction), 80);
@@ -7850,8 +7874,11 @@ mod uniform_tests {
         assert_eq!(std::mem::offset_of!(SceneUniform, ambient), 112);
         // spec 0121's ball, between the fill and the shadow's matrix
         assert_eq!(std::mem::offset_of!(SceneUniform, light_blocked_by), 128);
-        assert_eq!(std::mem::offset_of!(SceneUniform, point_light_count), 208);
-        assert_eq!(std::mem::offset_of!(SceneUniform, point_lights), 224);
+        // spec 0122's air, after it
+        assert_eq!(std::mem::offset_of!(SceneUniform, air_ball), 144);
+        assert_eq!(std::mem::offset_of!(SceneUniform, air_top), 160);
+        assert_eq!(std::mem::offset_of!(SceneUniform, point_light_count), 240);
+        assert_eq!(std::mem::offset_of!(SceneUniform, point_lights), 256);
 
         // everything past the lamps moves when there is room for more of them,
         // so these follow the count rather than restating it. Written out as
@@ -7859,7 +7886,7 @@ mod uniform_tests {
         // else, which is a test that fails the day the answer changes rather
         // than the day it goes wrong.
         let lamps = 32 * MAX_POINT_LIGHTS;
-        let spot_count = 224 + lamps;
+        let spot_count = 256 + lamps;
         let spots = spot_count + 16;
         let shadow = spots + 128 * MAX_SPOT_LIGHTS;
         let contact = shadow + 16;
@@ -7890,6 +7917,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
+            None,
         );
 
         assert_eq!(uniform.light_color[3], 0.5);
@@ -7935,6 +7963,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
+            None,
         );
 
         assert_eq!(uniform.point_light_count[0], 2);
@@ -7965,6 +7994,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
+            None,
         );
 
         assert_eq!(uniform.point_light_count[0], 0);
@@ -7987,6 +8017,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
+            None,
         );
 
         assert_eq!(uniform.point_light_count[0] as usize, MAX_POINT_LIGHTS);
@@ -8027,6 +8058,7 @@ mod uniform_tests {
             &spots,
             &shadow::default_bounds(),
             true,
+            None,
         );
 
         assert_eq!(uniform.spot_light_count[0], 1);
@@ -8061,6 +8093,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
+            None,
         );
 
         assert_eq!(uniform.point_lights[0].position_range[3], 0.0);
@@ -8093,6 +8126,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
+            None,
         );
 
         assert_eq!(uniform.point_shadow[0], 2, "the count is wrong");
@@ -8114,6 +8148,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
+            None,
         );
 
         assert_eq!(uniform.point_shadow, [0; 4]);
@@ -8164,6 +8199,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
+            None,
         );
         // and both sides have to have moved the world the same way, per spec
         // 0051, or the slot points at a lamp standing somewhere else

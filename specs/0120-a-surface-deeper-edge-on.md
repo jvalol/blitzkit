@@ -1,7 +1,16 @@
 # 0120 A surface deeper edge-on
 
-**Status:** implemented
+**Status:** superseded by spec 0122
 **Date:** 2026-12-01
+
+**Superseded the same day it landed.** This spec's only user was xanadu's
+stack of air shells, and the stack itself is what spec 0122 takes out: one
+surface whose depth is the ray's own integral has no edge to thicken. The
+`slant` field is now `air`, the flag that says which surface is that one,
+and `Instance::NOT_AIR` is the default spec 0120's `NO_SLANT` was. What
+0120 was right about is kept there: a ray that grazes a shell is inside it
+for longer, which is now worked out from the ray rather than from the
+surface's own normal.
 
 ## Goal
 

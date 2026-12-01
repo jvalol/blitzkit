@@ -127,6 +127,89 @@ impl Default for Light {
     }
 }
 
+/// How many steps a ball of air is cut into along a ray. Spec 0122.
+///
+/// Sixteen, and the shader's `AIR_STEPS` is the same number. A density that
+/// falls as a power of the height left has no closed form worth having, so
+/// the ray is sampled rather than solved.
+pub const AIR_STEPS: usize = 16;
+
+/// Where a ray from the eye meets a ball, as the two distances along it.
+///
+/// `way` is a unit vector and the eye is the origin, per spec 0051. `None` is
+/// a ray that misses. The near distance is negative when the eye is inside.
+pub fn through_a_ball(way: Vec3, middle: Vec3, radius: f32) -> Option<(f32, f32)> {
+    let along = middle.dot(way);
+    let off = middle.length_squared() - along * along;
+    let half = radius * radius - off;
+
+    if half <= 0.0 {
+        return None;
+    }
+
+    let reach = half.sqrt();
+
+    Some((along - reach, along + reach))
+}
+
+/// The depth of air along a ray through a ball of it. Spec 0122.
+///
+/// The ray starts at the eye, which is the origin, and runs along `way`. The
+/// air is the shell between `ground` and `ground + top` round `middle`, and
+/// `thick` says how much air there is per metre at a height, given as the
+/// share of `top` that height is. What comes back is the integral, so a cover
+/// is `1 - (-depth).exp()`.
+///
+/// **The other copy is `the_air_along` in `mesh.wgsl`**, which reads the
+/// thickness off a picture instead of a function and is otherwise this.
+pub fn through_air(
+    way: Vec3,
+    middle: Vec3,
+    ground: f32,
+    top: f32,
+    thick: impl Fn(f32) -> f32,
+) -> f32 {
+    if top <= 0.0 {
+        return 0.0;
+    }
+
+    let Some((enters, leaves)) = through_a_ball(way, middle, ground + top) else {
+        return 0.0;
+    };
+
+    if leaves <= enters {
+        return 0.0;
+    }
+
+    // from the eye or from where the air begins, whichever is further along,
+    // so that standing inside it the column starts at your own feet
+    let from = enters.max(0.0);
+    let mut to = leaves;
+
+    // and cut at the ground, which the air cannot be seen through
+    if let Some((lands, out)) = through_a_ball(way, middle, ground) {
+        if out > lands && lands > from {
+            to = to.min(lands);
+        }
+    }
+
+    if to <= from {
+        return 0.0;
+    }
+
+    let step = (to - from) / AIR_STEPS as f32;
+    let mut deep = 0.0;
+
+    for n in 0..AIR_STEPS {
+        let at = way * (from + step * (n as f32 + 0.5));
+        let up = ((at - middle).length() - ground) / top;
+
+        deep += thick(up.clamp(0.0, 1.0)) * step;
+    }
+
+    deep
+}
+
 /// How many lamps fit in the block the shader reads. See spec 0020.
 ///
 /// It was eight, which was never a number about hardware. A lamp is two vec4s,
@@ -1003,6 +1086,83 @@ mod tests {
             light.reaches(middle + Vec3::X * out - Vec3::Y * out),
             1.0,
             "a body beside the ball's shadow is in it"
+        );
+    }
+
+    /// Spec 0122: the depth of air is nothing along a ray that misses the
+    /// ball, least along one that goes straight down at the ground, and
+    /// most along one that runs the long way round it.
+    ///
+    /// **A ray at the middle is the short one, which reads backwards until
+    /// you draw it.** Straight down, the air is only as deep as the air is
+    /// tall. A ray that grazes the ground comes in at a slant and is inside
+    /// the shell for its whole chord.
+    #[test]
+    fn the_air_is_deepest_where_the_ray_is_longest() {
+        // the eye at the origin, per spec 0051, and a world a thousand out
+        let middle = Vec3::new(0.0, 0.0, -1000.0);
+        let ground = 300.0;
+        let top = 60.0;
+        let air = |_: f32| 1.0;
+
+        let missed = through_air(Vec3::X, middle, ground, top, air);
+        assert_eq!(missed, 0.0, "a ray past the world found {} of air", missed);
+
+        // straight at it, where the column is the air's own height
+        let down = through_air(-Vec3::Z, middle, ground, top, air);
+        assert!(
+            (down - top).abs() < 0.5,
+            "a ray at the middle found {} of air and not {}",
+            down,
+            top
+        );
+
+        // and just clear of the ground, where the chord of the shell is
+        // twice `sqrt(360^2 - 301^2)`, about 395
+        let off = (ground + 1.0) / 1000.0;
+        let graze = Vec3::new(off, 0.0, -(1.0 - off * off).sqrt());
+        let along = through_air(graze, middle, ground, top, air);
+
+        assert!(
+            along > down * 3.0,
+            "a ray round the limb found {} of air against {} straight down",
+            along,
+            down
+        );
+    }
+
+    /// Spec 0122: and it is the same depth whichever end of the ray it is
+    /// measured from.
+    ///
+    /// **Which is the half a one ended integral can get wrong.** The column
+    /// starts at the eye when the eye is inside the air and at the shell
+    /// when it is outside, and those two have to meet in the middle.
+    #[test]
+    fn the_air_is_the_same_depth_either_way() {
+        let middle = Vec3::new(0.0, 0.0, -1000.0);
+        let ground = 300.0;
+        let top = 60.0;
+        let air = |up: f32| 0.001 * (1.0 - up);
+
+        // a ray clean through the shell: past the ground at 300 and inside
+        // the top at 360
+        let off = 330.0 / 1000.0;
+        let way = Vec3::new(off, 0.0, -(1.0 - off * off).sqrt());
+
+        let one = through_air(way, middle, ground, top, air);
+        assert!(one > 0.0, "the ray found no air to measure");
+
+        // and the same ray from its far end, which is the eye moved to where
+        // it leaves and turned round. Spec 0051 puts the eye at the origin,
+        // so the world moves instead.
+        let (_, leaves) = through_a_ball(way, middle, ground + top).expect("the ray is in the air");
+        let other = through_air(-way, middle - way * leaves, ground, top, air);
+
+        assert!(
+            (one - other).abs() < one * 1e-3,
+            "the same column measured {} one way and {} the other",
+            one,
+            other
         );
     }
 }

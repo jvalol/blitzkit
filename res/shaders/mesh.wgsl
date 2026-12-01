@@ -87,6 +87,11 @@ struct Uniforms {
     // a ball the light does not reach through, per spec 0121: xyz is its
     // middle and w its radius, and a radius at or under nought is none
     light_blocked_by: vec4<f32>,
+    // spec 0122's ball of air: xyz is the world's middle with the eye taken
+    // off, w is how far the ground reaches
+    air_ball: vec4<f32>,
+    // x is how far the air reaches past the ground, the rest is spare
+    air_top: vec4<f32>,
     // world to the light's clip space, for the shadow map
     light_view_projection: mat4x4<f32>,
     // x is how many of the lamps below are real, the rest is padding
@@ -377,7 +382,7 @@ struct VertexOutput {
     @location(8) cut: vec2<f32>,
     /// The most this surface's alpha may be multiplied by where a ray
     /// crosses it edge-on. Spec 0120.
-    @location(9) slant: f32,
+    @location(9) air: f32,
     /// The same clip position again, as a varying, for spec 0092.
     ///
     /// `@builtin(position)` arrives at a fragment already divided through and
@@ -403,7 +408,7 @@ fn vs_main(
     @location(9) specular: f32,
     @location(10) glow: f32,
     @location(11) cut: vec2<f32>,
-    @location(12) slant: f32,
+    @location(12) air: f32,
 ) -> VertexOutput {
     // **The eye comes off here and not on the CPU.** An instance is written
     // where it stands, so a kept run can be written once and drawn for as
@@ -424,7 +429,7 @@ fn vs_main(
     out.specular = specular;
     out.glow = glow;
     out.cut = cut;
-    out.slant = slant;
+    out.air = air;
     out.clip = out.clip_position;
     return out;
 }
@@ -877,20 +882,95 @@ fn cut_alpha(sampled: f32, at: f32, over: f32) -> f32 {
     return saturate((sampled - at) / max(over, 1e-6));
 }
 
-// How much more of a surface a ray crossing it here goes through than one
-// crossing it square on. Spec 0120.
+// How many steps the ball of air is cut into along a ray. Spec 0122.
 //
-// One over how square it is to the eye, which is the path through a thin
-// shell, capped at what the instance asked for: a ray exactly along the
-// surface is inside it for ever and nothing wants that. A `slant` of one
-// gives one back for every angle there is, so a surface that asks for
-// nothing is untouched.
-fn through(normal: vec3<f32>, world_position: vec3<f32>, slant: f32) -> f32 {
-    let to_viewer = normalize(uniforms.camera_position.xyz - world_position);
-    let square = max(abs(dot(normalize(normal), to_viewer)), 1.0 / max(slant, 1.0));
+// Sixteen. A density that falls as a power of the height left has no closed
+// form worth having, so the ray is sampled; at this thinness sixteen is
+// under a thousandth of the column against a hundred and twenty-eight, and
+// it is one pass rather than the seventy-two layers of blending a stack of
+// shells was.
+const AIR_STEPS: i32 = 16;
 
-    return min(1.0 / square, max(slant, 1.0));
+// Where a ray from the eye meets a ball, as the two distances along it.
+//
+// `x` is where it goes in and `y` where it comes out, and `y` under `x` is a
+// ray that misses. The eye is the origin, per spec 0051.
+fn through_a_ball(way: vec3<f32>, middle: vec3<f32>, radius: f32) -> vec2<f32> {
+    let along = dot(middle, way);
+    let off = dot(middle, middle) - along * along;
+    let half = radius * radius - off;
+
+    if half <= 0.0 {
+        return vec2<f32>(1.0, -1.0);
+    }
+
+    let reach = sqrt(half);
+
+    return vec2<f32>(along - reach, along + reach);
 }
+
+// The air along a ray, as the colour it lends and the depth of it. Spec
+// 0122.
+//
+// **The whole of the column on this pixel and not this surface's share of
+// it.** The air is drawn as one sphere at its own top and what the fragment
+// returns is worked out from the ray: where it enters the air, where it
+// leaves, and the ground if the ground is in the way. `lighting::through_air`
+// in Rust is the other copy.
+fn the_air_along(way: vec3<f32>, tint: vec4<f32>) -> vec4<f32> {
+    let middle = uniforms.air_ball.xyz;
+    let ground = uniforms.air_ball.w;
+    let top = uniforms.air_top.x;
+
+    if top <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+
+    let sky = through_a_ball(way, middle, ground + top);
+    if sky.y <= sky.x {
+        return vec4<f32>(0.0);
+    }
+
+    // from the eye or from where the air begins, whichever is further along,
+    // so that standing inside it the column starts at your own feet
+    // (`from` is a reserved word in WGSL and the error it gives names the
+    // line rather than the word)
+    var starts = max(sky.x, 0.0);
+    var ends = sky.y;
+    // and cut at the ground, which the air cannot be seen through
+    let land = through_a_ball(way, middle, ground);
+    if land.y > land.x && land.x > starts {
+        ends = min(ends, land.x);
+    }
+
+    if ends <= starts {
+        return vec4<f32>(0.0);
+    }
+
+    let step = (ends - starts) / f32(AIR_STEPS);
+    var deep = 0.0;
+    var lent = vec3<f32>(0.0);
+
+    for (var n = 0; n < AIR_STEPS; n = n + 1) {
+        let at = way * (starts + step * (f32(n) + 0.5));
+        let up = clamp((length(at - middle) - ground) / top, 0.0, 1.0);
+        let air = textureSampleLevel(surface_texture, surface_sampler, vec2<f32>(up, 0.5), 0.0);
+        let here = air.a * step;
+
+        deep = deep + here;
+        lent = lent + air.rgb * here;
+    }
+
+    if deep <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+
+    // **A cover and not a sum of alphas.** What a depth of air means is
+    // `1 - exp(-depth)`, which is what a stack of them was approaching one
+    // layer at a time.
+    return vec4<f32>(lent / deep * tint.rgb, 1.0 - exp(-deep * tint.a));
+}
+
 
 @fragment
 fn fs_cutout(in: VertexOutput) {
@@ -898,10 +978,6 @@ fn fs_cutout(in: VertexOutput) {
     // actually drawn in, and read the same way `fs_main` reads it so the
     // two halves of a cut-out cannot say different things
     //
-    // **And spec 0120's slant is deliberately not read here.** How deep a
-    // surface is to your eye is a thing about your eye, and a shadow is
-    // not: a shape that thickened as you walked round it would carry that
-    // walk onto the ground as a moving shadow.
     let read = textureSample(surface_texture, surface_sampler, in.uv);
     let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
 
@@ -1100,12 +1176,39 @@ fn lit_surface(in: VertexOutput) -> Lit {
     return Lit(shaded, specular * lit, base, normal, to_viewer, light);
 }
 
+// The ball of air, lit. Spec 0122.
+//
+// **Not a surface, which is why neither entry point shades it.** It is
+// drawn as one sphere at its own top and what comes back is the column
+// along this pixel's ray, so what it lends is the game's own picture of
+// the air by height rather than anything about the sphere's own normal.
+//
+// Both `fs_main` and `fs_sky` ask, since whether the air writes depth is
+// the game's business and not this function's.
+fn the_air_here(in: VertexOutput) -> vec4<f32> {
+    let way = normalize(in.world_position - uniforms.camera_position.xyz);
+    let air = the_air_along(way, in.color);
+    // **And the only light on it is whether the world is in the way**, per
+    // spec 0121, asked once for the fragment rather than once a sample,
+    // the air being thin against the distances that test is about. What
+    // colour daylight makes the air is the game's, the same as it is for
+    // every other thing hung in its sky: shading it again here is the
+    // scene's whole sun on top of a colour that already had it, which the
+    // first build did and which read as a blue shroud over the planet.
+    let lit = the_world_in_the_way(in.world_position, -uniforms.light_direction.xyz);
+
+    return vec4<f32>(air.rgb * lit, air.a);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let surface = lit_surface(in);
-    let deep = through(in.normal, in.world_position, in.slant);
+    if in.air > 0.0 {
+        return the_air_here(in);
+    }
 
-    return vec4<f32>(surface.shaded, saturate(surface.base.a * deep));
+    let surface = lit_surface(in);
+
+    return vec4<f32>(surface.shaded, surface.base.a);
 }
 
 // Spec 0086: what stands behind everything is not a surface the sun falls on.
@@ -1127,12 +1230,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 // handed to `Scene::backdrop`, and the renderer marks it there.
 @fragment
 fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
+    if in.air > 0.0 {
+        return the_air_here(in);
+    }
+
     let read = textureSample(surface_texture, surface_sampler, in.uv);
     let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
     let base = in.color * sampled;
-    let deep = through(in.normal, in.world_position, in.slant);
 
-    return vec4<f32>(base.rgb * uniforms.ambient.rgb, saturate(base.a * deep));
+    return vec4<f32>(base.rgb * uniforms.ambient.rgb, base.a);
 }
 
 // Spec 0075: water, which answers the angle you look at it and how much of it

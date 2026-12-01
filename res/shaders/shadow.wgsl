@@ -24,6 +24,9 @@ struct Uniforms {
     // spec 0121's blocking ball, which this pass does not read but the
     // block it shares with `mesh.wgsl` carries
     light_blocked_by: vec4<f32>,
+    // spec 0122's ball of air, which this pass does not read either
+    air_ball: vec4<f32>,
+    air_top: vec4<f32>,
     light_view_projection: mat4x4<f32>,
     point_light_count: vec4<u32>,
     point_lights: array<PointLight, 8>,
