@@ -836,6 +836,49 @@ struct Pressed {
 /// function, and what moved all eighteen published builds was the comment
 /// above rather than the attribute. Spec 0088.
 #[cfg(not(target_arch = "wasm32"))]
+/// What a game has asked to have written into the recording, and nothing
+/// has taken out yet. Spec 0125.
+///
+/// **A queue and not a call into the recorder**, because a game has no
+/// handle on one. `Game::update` is handed a frame's worth of the engine and
+/// the recording is the app's, so the only way across is something that
+/// outlives both.
+#[cfg(not(target_arch = "wasm32"))]
+static MARKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Write a line of your own into `--record`'s log. Spec 0125.
+///
+/// **For marking a clip inside a session.** A recording is the whole run, and
+/// the thing worth looking at is usually a few seconds of it: Jake, who plays
+/// the building and reports what he sees, *can you add a way for when i run,
+/// to mark the beginning and end of a clip from my session so i can give you
+/// better reproducibility when I see something odd that only shows while i'm
+/// moving.*
+///
+/// It goes in as a comment, which `without_a_comment` already takes out, so a
+/// marked recording plays back exactly as an unmarked one. What the mark is
+/// for is the eye reading the file.
+///
+/// Nothing happens if `--record` was not asked for: there is no log to write
+/// into, and a game that marks anyway is a game that works either way.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn mark(said: &str) {
+    // **Dropped where there is no log**, or a run nobody is recording keeps
+    // every mark it was ever given for a recording that never starts.
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+    if !*ASKED.get_or_init(|| one_argument("--record").is_some()) {
+        return;
+    }
+
+    if let Ok(mut marks) = MARKS.lock() {
+        marks.push(said.replace(['\n', '\r'], " "));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn mark(_said: &str) {}
+
 fn without_a_comment(line: &str) -> &str {
     let mut quoted = false;
 
@@ -1403,6 +1446,29 @@ impl Recording {
         self.flush();
     }
 
+    /// Anything a game has asked to have written down, per spec 0125.
+    ///
+    /// **Drained rather than read**, so a mark is written once however many
+    /// frames pass before the next one, and a game that marks with no
+    /// recording running does not pile them up for one that starts later.
+    fn marked(&mut self) {
+        use std::io::Write;
+
+        let Ok(mut marks) = MARKS.lock() else {
+            return;
+        };
+
+        if marks.is_empty() {
+            return;
+        }
+
+        for said in marks.drain(..) {
+            let _ = writeln!(self.to, "# {:.3} {}", self.at, said);
+        }
+
+        self.flush();
+    }
+
     fn clicked(&mut self, input: &mouse::MouseInput) {
         use std::io::Write;
 
@@ -1528,6 +1594,7 @@ impl ApplicationHandler for App {
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(recording) = self.recording.as_mut() {
                     recording.at += dt;
+                    recording.marked();
                 }
 
                 // the uncapped one as well, for anything measuring rather
@@ -2200,6 +2267,41 @@ mod tests {
                 flag
             );
         }
+    }
+
+    /// Spec 0125: a mark is a comment, so a marked recording plays back as
+    /// an unmarked one.
+    ///
+    /// **The whole of why it is a comment.** A clip is a slice of a run that
+    /// somebody wants looked at, and a log that stopped replaying once it
+    /// was marked would be a log nobody marks.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_marked_recording_plays_back_as_an_unmarked_one() {
+        let path = std::env::temp_dir().join("blitzkit-0125-marked.play");
+        let _ = std::fs::remove_file(&path);
+
+        std::fs::write(&path, "0.000 down W\n# 1.000 clip from here\n1.500 up W\n")
+            .expect("the log could not be written");
+
+        let played = played_from(Some(path.clone()));
+
+        assert_eq!(
+            played.len(),
+            2,
+            "a marked log plays {} events and not two",
+            played.len()
+        );
+
+        // and the mark itself is nobody's event
+        let said = std::fs::read_to_string(&path).expect("the log could not be read");
+
+        assert!(
+            said.contains("# 1.000 clip from here"),
+            "the mark is not in the log"
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Spec 0081: what a recording writes is what a replay reads.
