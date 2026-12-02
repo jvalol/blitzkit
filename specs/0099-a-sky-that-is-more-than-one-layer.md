@@ -88,12 +88,44 @@ The mark is never taken off, as spec 0086 says of the backdrop's: a mesh that
 was ever the sky is the sky, and a game wanting the same shape as a solid
 wants a second mesh.
 
+**And `Renderer::add_shell_mesh` for a sky that is in the world rather
+than behind it**, which is drawn after every see-through thing that is not
+one. Added 2026-12-01.
+
+A backdrop is behind everything and a dome is over your head, and both of
+those are true wherever you stand. A shell on a round world is neither: a
+cloud deck at fifty-five metres is something you can fly over, and from
+above it is nearer the eye than the whole landscape under it.
+
+**Nothing else in this engine orders two see-through meshes against each
+other.** Spec 0018's far-then-near is the two sides of one mesh, and which
+of two runs is drawn first is the order they happened to be batched in,
+which is a hash's order and not a distance. xanadu's tree crowns are
+see-through and its cloud deck is see-through, and the crowns were coming
+out on top of a cloud that stood between them and the eye. Jake, flying at
+ninety metres: *it spreads like frost and then looks like a carpet of
+snow*. It was the trees: the same frame with the trees switched off reads
+as a cloud sheet from above.
+
+One sweep for everything that is not a shell and then one for the shells,
+which is right whenever a deck is over what it is drawn against, and that
+is what a deck is.
+
+**Depth is the wrong tool for it, and this spec already says why.** A
+shell that wrote its own depth would reject what is behind it, and a cloud
+is not opaque: what that draws is the deck blended over the clear colour,
+which is the atlas of continents that keeps sky meshes out of the cut-out
+prepass below. Tried at a solid-only threshold it does nothing either,
+since a deck at a fair cover never reaches one.
+
 ## Acceptance criteria
 
 - A see-through sky is drawn the same whichever way the light points. — `renderer::asked::the_sun_does_not_move_a_cloud_deck`
 - And the thing behind everything still is. — `renderer::asked::the_sun_does_not_move_the_sky`
 - A sky does not hide what is behind it. — `renderer::asked::a_sky_does_not_hide_what_is_behind_it`
 - And a sky layer at a full alpha is see-through too. — `renderer::asked::a_sky_layer_at_a_full_alpha_is_still_see_through`
+- A shell of sky is drawn over what is under it. — `renderer::asked::a_shell_of_sky_is_drawn_over_what_is_under_it`
+- And a shell is a sky, so it keeps `fs_sky` with it. — `renderer::asked::a_shell_of_sky_is_a_sky`
 
 ### Verified by hand
 
@@ -102,9 +134,11 @@ wants a second mesh.
 
 ## Out of scope
 
-- **Ordering the layers.** They sort on depth like everything else, so where a
-  deck goes is the game's business and how far off it hangs is the game's
-  number. What is settled here is only that the backdrop is first.
+- **Ordering the layers against each other.** Two shells are drawn in the
+  order they were batched in, as two of anything see-through are. What is
+  settled here is that the backdrop is first and that a shell is after the
+  world; between two decks it is still the game's business to keep them
+  far enough apart that it does not show.
 - **More than one deck.** Nothing stops a game pushing several; nothing here
   helps it either, and two half-transparent decks over each other are two
   blends.

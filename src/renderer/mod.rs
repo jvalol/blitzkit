@@ -325,6 +325,10 @@ struct GpuMesh {
     /// `Scene::backdrop`. Asking for it twice would be a second account of
     /// one thing.
     sky: bool,
+    /// And whether that sky is a shell on a world rather than a backdrop
+    /// round the eye, so that it is drawn after the world's own
+    /// see-through things. Spec 0099.
+    shell: bool,
     /// Where this mesh's own vertices start in the pool, and where its
     /// indices do. Spec 0107.
     first_vertex: u32,
@@ -1938,6 +1942,7 @@ impl Renderer {
             boxy: data.is_box(),
             water: false,
             sky: false,
+            shell: false,
         });
 
         MeshId(self.meshes.len() - 1)
@@ -1989,6 +1994,44 @@ impl Renderer {
     pub fn add_sky_mesh(&mut self, data: &MeshData) -> MeshId {
         let id = self.add_mesh(data);
         self.meshes[id.0].sky = true;
+
+        id
+    }
+
+    /// A sky that is a shell on a world rather than a backdrop round the
+    /// eye, so that it is drawn after the world's own see-through things
+    /// rather than among them. Spec 0099.
+    ///
+    /// **Because a shell can be below you and a backdrop cannot.** What
+    /// `add_sky_mesh` buys is `fs_sky`, which keeps the sun's terminator
+    /// off a dome, and no depth at all, on the grounds that the sky is the
+    /// thing behind everything and occludes nothing. The first half holds
+    /// for a shell and the second does not: a cloud deck on a round world
+    /// is a surface at a place, and flying over one you are looking down
+    /// through it at the ground.
+    ///
+    /// **What it buys is the order.** Nothing in this engine sorts two
+    /// see-through meshes against each other: spec 0018's far-then-near is
+    /// the two sides of one mesh, and which of two runs goes first is the
+    /// order they happened to be batched in. A shell marked this way is
+    /// drawn after every see-through thing that is not one, which is right
+    /// for a cloud deck because a deck is over nearly everything in a
+    /// world.
+    ///
+    /// Without it, xanadu's tree crowns painted themselves on top of a
+    /// cloud that was between them and the eye, and what that reads as
+    /// from ninety metres up is snow lying on the field with the trees in
+    /// it. Jake: *it spreads like frost and then looks like a carpet of
+    /// snow*.
+    ///
+    /// **Not depth.** A shell that wrote its own depth would reject what
+    /// is behind it, and a cloud is not opaque: what that draws is the
+    /// deck blended over the clear colour, which is the atlas of
+    /// continents the cut-out prepass already leaves sky meshes out to
+    /// avoid.
+    pub fn add_shell_mesh(&mut self, data: &MeshData) -> MeshId {
+        let id = self.add_sky_mesh(data);
+        self.meshes[id.0].shell = true;
 
         id
     }
@@ -3568,61 +3611,74 @@ impl Renderer {
                     }
                     let mut set = std::ptr::null();
 
-                    for batch in batches.iter() {
-                        let (mesh_id, texture_id, first, count) =
-                            (&batch.mesh, &batch.texture, &batch.first, &batch.count);
-                        let mesh = &self.meshes[mesh_id.0];
-                        if mesh.index_count == 0 {
-                            continue;
-                        }
+                    // **The world's own see-through things first and spec
+                    // 0099's shells after them**, which is what a shell is
+                    // for. Nothing orders two see-through meshes against
+                    // each other: spec 0018's far-then-near is the two
+                    // sides of one mesh, and which of two runs goes first
+                    // is the order they were batched in. A cloud deck you
+                    // are above is nearer the eye than everything under
+                    // it, so drawn in that arbitrary order the field's
+                    // tree crowns painted themselves on top of a cloud
+                    // between them and the eye, and ninety metres up that
+                    // reads as snow lying on the field.
+                    for shells in [false, true] {
+                        for batch in batches.iter() {
+                            let (mesh_id, texture_id, first, count) =
+                                (&batch.mesh, &batch.texture, &batch.first, &batch.count);
+                            let mesh = &self.meshes[mesh_id.0];
+                            if mesh.index_count == 0 || mesh.shell != shells {
+                                continue;
+                            }
 
-                        // set when it changes rather than once before the
-                        // loop, because which one this batch wants is the
-                        // mesh's own answer.
-                        //
-                        // The sky first, per spec 0086. The backdrop is
-                        // opaque and reaches this through the first run; a
-                        // cloud deck is see-through and reaches it through
-                        // the other two, and `for_sky` is whichever of the
-                        // three states this run is drawn on. Spec 0099.
-                        let wanted: &wgpu::RenderPipeline = if mesh.sky {
-                            for_sky
-                        } else if mesh.water {
-                            for_water
-                        } else {
-                            pipeline
-                        };
-                        let at: *const wgpu::RenderPipeline = wanted;
-                        if at != set {
-                            mesh_pass.set_pipeline(wanted);
-                            set = at;
+                            // set when it changes rather than once before the
+                            // loop, because which one this batch wants is the
+                            // mesh's own answer.
+                            //
+                            // The sky first, per spec 0086. The backdrop is
+                            // opaque and reaches this through the first run; a
+                            // cloud deck is see-through and reaches it through
+                            // the other two, and `for_sky` is whichever of the
+                            // three states this run is drawn on. Spec 0099.
+                            let wanted: &wgpu::RenderPipeline = if mesh.sky {
+                                for_sky
+                            } else if mesh.water {
+                                for_water
+                            } else {
+                                pipeline
+                            };
+                            let at: *const wgpu::RenderPipeline = wanted;
+                            if at != set {
+                                mesh_pass.set_pipeline(wanted);
+                                set = at;
+                            }
+                            mesh_pass.set_bind_group(
+                                1,
+                                self.surface_group(*texture_id, batch.bump),
+                                &[],
+                            );
+                            mesh_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+                            mesh_pass.set_bind_group(3, &self.scene_depth_bind_group, &[]);
+                            as_it_stands(
+                                &mut mesh_pass,
+                                batch,
+                                &self.camera_bind_group,
+                                self.standing_stride,
+                                &self.instance_buffer,
+                                &self.kept_buffer,
+                            );
+                            mesh_pass.set_vertex_buffer(0, self.pool_vertices.slice(..));
+                            mesh_pass.set_index_buffer(
+                                self.pool_indices.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            counted.saw(mesh.index_count, *count);
+                            mesh_pass.draw_indexed(
+                                mesh.first_index..(mesh.first_index + mesh.index_count),
+                                mesh.first_vertex as i32,
+                                *first..(*first + *count),
+                            );
                         }
-                        mesh_pass.set_bind_group(
-                            1,
-                            self.surface_group(*texture_id, batch.bump),
-                            &[],
-                        );
-                        mesh_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
-                        mesh_pass.set_bind_group(3, &self.scene_depth_bind_group, &[]);
-                        as_it_stands(
-                            &mut mesh_pass,
-                            batch,
-                            &self.camera_bind_group,
-                            self.standing_stride,
-                            &self.instance_buffer,
-                            &self.kept_buffer,
-                        );
-                        mesh_pass.set_vertex_buffer(0, self.pool_vertices.slice(..));
-                        mesh_pass.set_index_buffer(
-                            self.pool_indices.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        counted.saw(mesh.index_count, *count);
-                        mesh_pass.draw_indexed(
-                            mesh.first_index..(mesh.first_index + mesh.index_count),
-                            mesh.first_vertex as i32,
-                            *first..(*first + *count),
-                        );
                     }
                 }
             }
@@ -8884,6 +8940,105 @@ mod asked {
             got,
             bare
         );
+    }
+
+    /// Spec 0099: a shell of sky is drawn after the world's own
+    /// see-through things, so a deck you are above lies over them.
+    ///
+    /// **Because nothing else orders two see-through meshes.** Spec
+    /// 0018's far-then-near is the two sides of one mesh, and which of two
+    /// runs goes first is the order they were batched in, which is a
+    /// hash's order and not a distance. xanadu's tree crowns painted
+    /// themselves on top of a cloud that was between them and the eye, and
+    /// ninety metres up that reads as snow lying on the field with the
+    /// trees in it.
+    #[test]
+    fn a_shell_of_sky_is_drawn_over_what_is_under_it() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(64, 64)) else {
+            return;
+        };
+
+        let up = [0.0, 1.0, 0.0];
+        let wall = |z: f32| {
+            crate::mesh::MeshData::new(
+                vec![
+                    crate::mesh::Vertex::new([-1.0, -1.0, z], up, [0.0, 1.0]),
+                    crate::mesh::Vertex::new([1.0, -1.0, z], up, [1.0, 1.0]),
+                    crate::mesh::Vertex::new([1.0, 1.0, z], up, [1.0, 0.0]),
+                    crate::mesh::Vertex::new([-1.0, 1.0, z], up, [0.0, 0.0]),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            )
+        };
+        // the far one is the world's own see-through thing and the near
+        // one is the deck over it, which is the way round a cloud is
+        let under = renderer.add_mesh(&wall(-2.0));
+        let deck = renderer.add_shell_mesh(&wall(-1.0));
+        // holed, since that is what a cloud's picture is, and solid where
+        // this samples it. Four across and not two, for the reason
+        // `a_sky_does_not_hide_what_is_behind_it` gives: at two the only
+        // place to sample is the seam and what the filter lands on there
+        // is not what either texel says.
+        let picture = renderer.add_texture(&crate::texture::TextureData::from_pixels(
+            4,
+            1,
+            vec![
+                255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            ],
+        ));
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.target = -glam::Vec3::Z;
+        renderer.set_camera(eye);
+
+        let mut scene = Scene::new();
+        scene.light.intensity = 0.0;
+        scene.light.ambient = glam::Vec3::ONE;
+        // the deck first, so that the order this test is about is the one
+        // the renderer imposes and not the one it was handed
+        scene.push_textured(
+            deck,
+            picture,
+            &crate::mesh::Transform::default(),
+            glam::vec4(0.0, 0.0, 1.0, 1.0),
+            32.0,
+        );
+        scene.push_colored(
+            under,
+            &crate::mesh::Transform::default(),
+            glam::vec4(1.0, 0.0, 0.0, 0.5),
+        );
+
+        let shot = renderer.picture(&scene, &geometry, &text).pixels;
+        // three quarters across, which is the solid half of the picture
+        let at = ((32 * 64) + 48) * 4;
+        let (red, blue) = (shot[at], shot[at + 2]);
+
+        assert!(
+            blue > 200 && red < 64,
+            "over a half-clear red wall the deck reads r {} b {}: \
+             the wall was drawn on top of a deck in front of it",
+            red,
+            blue
+        );
+    }
+
+    /// Spec 0099: and a shell is a sky, so it keeps `fs_sky` with it.
+    #[test]
+    fn a_shell_of_sky_is_a_sky() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(16, 16)) else {
+            return;
+        };
+
+        let flat = crate::mesh::MeshData::new(Vec::new(), Vec::new());
+        let sky = renderer.add_sky_mesh(&flat);
+        let shell = renderer.add_shell_mesh(&flat);
+
+        assert!(renderer.meshes[sky.0].sky && !renderer.meshes[sky.0].shell);
+        assert!(renderer.meshes[shell.0].sky && renderer.meshes[shell.0].shell);
     }
 
     /// Spec 0099: nor does it move a cloud deck.
