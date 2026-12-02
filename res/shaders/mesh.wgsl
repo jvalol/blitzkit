@@ -383,6 +383,8 @@ struct VertexOutput {
     /// The most this surface's alpha may be multiplied by where a ray
     /// crosses it edge-on. Spec 0120.
     @location(9) air: f32,
+    /// How much of the sun's own angle this sky takes. Spec 0123.
+    @location(10) sun: f32,
     /// The same clip position again, as a varying, for spec 0092.
     ///
     /// `@builtin(position)` arrives at a fragment already divided through and
@@ -409,6 +411,7 @@ fn vs_main(
     @location(10) glow: f32,
     @location(11) cut: vec2<f32>,
     @location(12) air: f32,
+    @location(13) sun: f32,
 ) -> VertexOutput {
     // **The eye comes off here and not on the CPU.** An instance is written
     // where it stands, so a kept run can be written once and drawn for as
@@ -430,6 +433,7 @@ fn vs_main(
     out.glow = glow;
     out.cut = cut;
     out.air = air;
+    out.sun = sun;
     out.clip = out.clip_position;
     return out;
 }
@@ -1243,6 +1247,31 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(surface.shaded, surface.base.a);
 }
 
+// What the sun lends a sky that takes it, per spec 0123. Nothing at all for a
+// backdrop, which is spec 0086 and every sky that came before.
+//
+// **The sun's own term and none of the rest of a surface's.** The same
+// lambert `fs_main` works out, the same colour and strength, and spec 0121's
+// test for whether the world itself is in the way, which is what gives a
+// shell its night. Not the shadow map, not the lamps, not the highlight: each
+// of those was one of spec 0086's ways for a sky to come out in patches, and
+// a cloud deck is a hundred metres of nothing away from all three.
+//
+// `BLOCKED_SOFT` rather than `AIR_TWILIGHT`, because a deck is a surface and
+// not a column of air: where it goes into the planet's shadow it goes out the
+// way the ground does.
+fn sun_on_a_sky(in: VertexOutput) -> vec3<f32> {
+    if in.sun <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+
+    let to_light = normalize(-uniforms.light_direction.xyz);
+    let lambert = max(dot(normalize(in.normal), to_light), 0.0);
+    let reaches = the_world_in_the_way(in.world_position, to_light, BLOCKED_SOFT);
+
+    return uniforms.light_color.rgb * uniforms.light_color.a * lambert * reaches * in.sun;
+}
+
 // Spec 0086: what stands behind everything is not a surface the sun falls on.
 //
 // A backdrop is the sky, and the sun is in it rather than on it. Drawn
@@ -1260,6 +1289,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 //
 // Which mesh this is, is not the game's to say twice: it is whichever one was
 // handed to `Scene::backdrop`, and the renderer marks it there.
+//
+// **Spec 0123: unless the sky is a surface at a place.** A shell on a round
+// world is the thing spec 0086 is not about. A cloud deck over a globe stands
+// somewhere, and the sun reaches one side of it and not the other, so drawn
+// with no lambert at all it is white from limb to limb while the ground under
+// it dims into the terminator. What that read as was a planet wrapped in
+// cloud with no day on it. `Instance::sun` is how much of the sun's angle
+// this one takes and it is nought unless a game says otherwise, which is
+// every sky but xanadu's decks.
 @fragment
 fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
     if in.air > 0.0 {
@@ -1270,8 +1308,9 @@ fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
     let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
     let base = in.color * sampled;
 
-    return vec4<f32>(base.rgb * uniforms.ambient.rgb, base.a);
+    return vec4<f32>(base.rgb * (uniforms.ambient.rgb + sun_on_a_sky(in)), base.a);
 }
+
 
 // Spec 0075: water, which answers the angle you look at it and how much of it
 // the ray goes through.

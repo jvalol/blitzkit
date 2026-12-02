@@ -114,6 +114,32 @@ pub struct Instance {
     /// defaults to one asks nothing of anybody and is read by whoever
     /// wants it.
     pub air: f32,
+    /// How much of the sun's own angle a sky takes, nought to one. Spec
+    /// 0123.
+    ///
+    /// **Because a shell on a world is not a backdrop round your eye.**
+    /// Spec 0086 took the lambert off a sky and was right to: a dome drawn
+    /// round the camera wears its own terminator as a hard edge across the
+    /// sky, and xanadu had that edge over its garden. A cloud deck on a
+    /// round world is the other thing entirely. It is a surface at a place,
+    /// and the sun falls on it exactly as it falls on the ground under it.
+    /// Drawn with no lambert at all it stays white from limb to limb while
+    /// the ground beneath it dims toward the terminator, which read as a
+    /// planet wrapped in cloud with no day and no night on it.
+    ///
+    /// Nought is what spec 0086 does and what every sky in every game had
+    /// before this, so not one pixel moved when the term arrived. One is
+    /// the sun square on, the same term `fs_main` uses, with spec 0121's
+    /// test for whether the world is in the way and nothing else: no
+    /// highlight, no lamps, no shadow map.
+    ///
+    /// **A share and not a flag**, because cloud is lit by the sky as well
+    /// as by the sun and a game may want to say how much of each.
+    ///
+    /// Read only where a sky is drawn. `fs_main` works the sun out from the
+    /// fragment either way, so this says nothing about a solid surface,
+    /// which is the same bargain `air` strikes.
+    pub sun: f32,
 }
 
 unsafe impl bytemuck::Pod for Instance {}
@@ -205,7 +231,8 @@ impl Instance {
             9 => Float32,
             10 => Float32,
             11 => Float32x2,
-            12 => Float32
+            12 => Float32,
+            13 => Float32
         ],
     };
 
@@ -238,6 +265,9 @@ impl Instance {
     /// shell whose column runs to the ground, and one and a bit is one
     /// whose column stops that share of the way up.
     pub const NOT_AIR: f32 = 0.0;
+    /// A sky the sun is in rather than on, which is spec 0086 and is every
+    /// sky this engine drew before spec 0123.
+    pub const NO_SUN: f32 = 0.0;
 
     /// Whether this one is drawn see-through. Any alpha short of full is, so a
     /// game asks for translucency by dimming the alpha of its color and nothing
@@ -315,6 +345,7 @@ impl Instance {
             glow: Self::DEFAULT_GLOW,
             cut: Self::DEFAULT_CUT,
             air: Self::NOT_AIR,
+            sun: Self::NO_SUN,
         }
     }
 
@@ -990,6 +1021,48 @@ impl Scene {
 
         let mut instance = Instance::new(transform, color, shininess);
         instance.cut = cut;
+
+        into.entry((mesh, texture, TextureId::FLAT))
+            .or_default()
+            .push(instance);
+    }
+
+    /// Draws `mesh` as a sky the sun falls on, per spec 0123.
+    ///
+    /// For a shell on a world: a cloud deck, a haze, anything hanging at a
+    /// place rather than round the eye. It is drawn as a sky, so none of
+    /// spec 0086's terms come back with it, and then the sun's own angle is
+    /// put on it. `sun` is how much of the sun it takes, nought to one;
+    /// nought is a plain sky and is what [`push_cut`] gives.
+    ///
+    /// `cut` reads the texture as a field, exactly as [`push_cut`] does.
+    /// There is no shininess, because a sky takes no highlight whatever one
+    /// is handed.
+    ///
+    /// **Its own push and not a parameter on [`push_cut`]**, for the reason
+    /// that one gives about [`push_surface`]: it is called by name all over
+    /// sixteen games, and the share of the sun they want is nought.
+    ///
+    /// [`push_cut`]: Scene::push_cut
+    /// [`push_surface`]: Scene::push_surface
+    pub fn push_sunlit(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        cut: Cut,
+        sun: f32,
+    ) {
+        let into = if self.into_reflections {
+            &mut self.reflected
+        } else {
+            &mut self.instances
+        };
+
+        let mut instance = Instance::new(transform, color, Instance::DEFAULT_SHININESS);
+        instance.cut = cut;
+        instance.sun = sun.clamp(0.0, 1.0);
 
         into.entry((mesh, texture, TextureId::FLAT))
             .or_default()
@@ -2861,18 +2934,19 @@ mod tests {
     #[test]
     fn an_instance_is_small() {
         // four tightly packed columns, a color, a shininess, a strength, a
-        // glow, spec 0119's two and spec 0120's one.
+        // glow, spec 0119's two, spec 0120's one and spec 0123's one.
         assert_eq!(
             std::mem::size_of::<Instance>(),
-            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4
+            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4
         );
-        assert!(std::mem::size_of::<Instance>() <= 88);
+        assert!(std::mem::size_of::<Instance>() <= 92);
         assert_eq!(std::mem::offset_of!(Instance, color), 48);
         assert_eq!(std::mem::offset_of!(Instance, shininess), 64);
         assert_eq!(std::mem::offset_of!(Instance, specular), 68);
         assert_eq!(std::mem::offset_of!(Instance, glow), 72);
         assert_eq!(std::mem::offset_of!(Instance, cut), 76);
         assert_eq!(std::mem::offset_of!(Instance, air), 84);
+        assert_eq!(std::mem::offset_of!(Instance, sun), 88);
 
         let attributes = Instance::DESC.attributes;
         assert_eq!(attributes[3].offset, 36);
@@ -2882,7 +2956,160 @@ mod tests {
         assert_eq!(attributes[7].offset, 72);
         assert_eq!(attributes[8].offset, 76);
         assert_eq!(attributes[9].offset, 84);
+        assert_eq!(attributes[10].offset, 88);
         assert_eq!(Instance::DESC.array_stride, Instance::SIZE);
+    }
+
+    /// Spec 0123: a sky takes none of the sun unless it asks for some.
+    ///
+    /// **This is the whole of why spec 0086 still holds.** A backdrop, a dome
+    /// round the eye, a moon, a field of stars: each is pushed the way it
+    /// always was and each comes out with `NO_SUN`, so `fs_sky` adds nothing
+    /// to it and the hard terminator spec 0086 exists to prevent cannot come
+    /// back.
+    #[test]
+    fn a_sky_takes_none_of_the_sun_unless_it_asks() {
+        let mut scene = Scene::new();
+        let put = Transform::at(glam::Vec3::ZERO);
+
+        scene.push(MeshId(0), &put);
+        scene.push_colored(MeshId(1), &put, Vec4::ONE);
+        scene.push_textured(MeshId(2), TextureId::WHITE, &put, Vec4::ONE, 8.0);
+        scene.push_surface(MeshId(3), TextureId::WHITE, &put, Vec4::ONE, 8.0, 1.0);
+        scene.push_cut(
+            MeshId(4),
+            TextureId::WHITE,
+            &put,
+            Vec4::ONE,
+            8.0,
+            Cut::WHOLE,
+        );
+        scene.push_glowing(MeshId(5), &put, Vec4::ONE, 8.0, 1.0);
+
+        for (&(mesh, _, _), run) in &scene.instances {
+            for one in run {
+                assert_eq!(
+                    one.sun,
+                    Instance::NO_SUN,
+                    "mesh {} takes {} of the sun without asking",
+                    mesh.0,
+                    one.sun
+                );
+            }
+        }
+
+        // and one that asks carries what it asked for, clamped
+        for (asked, want) in [(0.0, 0.0), (0.4, 0.4), (1.0, 1.0), (3.0, 1.0), (-1.0, 0.0)] {
+            let mut scene = Scene::new();
+
+            scene.push_sunlit(
+                MeshId(9),
+                TextureId::WHITE,
+                &put,
+                Vec4::ONE,
+                Cut::WHOLE,
+                asked,
+            );
+
+            let took = scene.instances.values().flatten().next().unwrap().sun;
+
+            assert_eq!(took, want, "a sky asked for {} and took {}", asked, took);
+        }
+    }
+
+    /// Spec 0123: and the sun is put on a sky in one place, which is the one
+    /// entry point that draws one.
+    #[test]
+    fn the_sun_is_put_on_a_sky_in_one_place() {
+        let source = crate::shaders::MESH;
+
+        // its definition and the one call
+        assert_eq!(
+            source.matches("sun_on_a_sky(").count(),
+            2,
+            "the sun is put on a sky in {} places and not its definition and one use",
+            source.matches("sun_on_a_sky(").count()
+        );
+
+        // and that one call is inside the sky's own entry point, not the
+        // solid one, which works the sun out from the fragment anyway
+        let sky = source
+            .split_once("fn fs_sky(")
+            .expect("mesh.wgsl draws no sky")
+            .1;
+        let body = sky.split_once("\n}").expect("fs_sky never ends").0;
+
+        assert!(
+            body.contains("sun_on_a_sky("),
+            "the sky's entry point never asks for the sun"
+        );
+    }
+
+    /// Every per-instance field the shader reads is one the layout hands it.
+    ///
+    /// **Because the other way round is a crash with no message in it.** A
+    /// shader that declares `@location(13)` against a buffer that stops at
+    /// twelve fails in wgpu's validation, which happens inside the window's
+    /// launch callback, which cannot unwind: the crash report names winit and
+    /// says nothing about the shader at all. The one on 2026-12-01 took the
+    /// real message to stderr and nowhere else.
+    ///
+    /// So the signature and the layout are read off each other here, by
+    /// location and by width, and a field added to one and not the other
+    /// fails on a machine with no GPU in it.
+    #[test]
+    fn every_instance_field_the_shader_reads_is_in_the_layout() {
+        let source = crate::shaders::MESH;
+        let signature = source
+            .split_once("fn vs_main(")
+            .expect("mesh.wgsl has no vertex stage")
+            .1
+            .split_once(") -> VertexOutput {")
+            .expect("its vertex stage never ends")
+            .0;
+
+        let mut read: Vec<(u32, wgpu::VertexFormat)> = Vec::new();
+
+        for line in signature.lines() {
+            let line = line.trim();
+
+            let Some(rest) = line.strip_prefix("@location(") else {
+                continue;
+            };
+            let Some((at, kind)) = rest.split_once(')') else {
+                continue;
+            };
+
+            let at: u32 = at.parse().expect("a location that is not a number");
+
+            // the mesh's own vertices are a buffer of their own
+            if at < 3 {
+                continue;
+            }
+
+            let kind = kind.trim_end_matches(',').trim();
+            let format = match kind.rsplit_once(": ").expect("a parameter with no type").1 {
+                "f32" => wgpu::VertexFormat::Float32,
+                "vec2<f32>" => wgpu::VertexFormat::Float32x2,
+                "vec3<f32>" => wgpu::VertexFormat::Float32x3,
+                "vec4<f32>" => wgpu::VertexFormat::Float32x4,
+                other => panic!("an instance field of an unknown width: {}", other),
+            };
+
+            read.push((at, format));
+        }
+
+        let handed: Vec<(u32, wgpu::VertexFormat)> = Instance::DESC
+            .attributes
+            .iter()
+            .map(|one| (one.shader_location, one.format))
+            .collect();
+
+        assert_eq!(
+            read, handed,
+            "the shader reads {:?} and the layout hands it {:?}",
+            read, handed
+        );
     }
 
     /// Spec 0119: a surface with no cut asked of it is the picture itself.
@@ -3154,13 +3381,14 @@ mod tests {
             "the shader softens by something other than {}",
             crate::lighting::BLOCKED_SOFT
         );
-        // read in two places: the sun's own term on a surface, and spec
-        // 0122's air, which asks once for the fragment rather than once a
-        // sample
+        // read in three places: the sun's own term on a surface, spec 0122's
+        // air, which asks once a sample rather than once for the fragment,
+        // and spec 0123's sky, which is a surface the sun falls on and asks
+        // the same question the first one does
         assert_eq!(
             source.matches("the_world_in_the_way(").count(),
-            3,
-            "the ball is read in {} places and not its definition and two uses",
+            4,
+            "the ball is read in {} places and not its definition and three uses",
             source.matches("the_world_in_the_way(").count()
         );
     }
