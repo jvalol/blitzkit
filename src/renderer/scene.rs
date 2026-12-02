@@ -1039,16 +1039,24 @@ impl Scene {
     /// There is no shininess, because a sky takes no highlight whatever one
     /// is handed.
     ///
+    /// `bump` bends the normal the sun is measured against, per spec 0110 and
+    /// spec 0124. `TextureId::FLAT` is no bump at all and the shader returns
+    /// the normal untouched, which is what every sky had before. What it buys
+    /// a cloud is relief: a deck cut out of a field is flat however deep the
+    /// field runs under it, and the field's own gradient is a surface.
+    ///
     /// **Its own push and not a parameter on [`push_cut`]**, for the reason
     /// that one gives about [`push_surface`]: it is called by name all over
     /// sixteen games, and the share of the sun they want is nought.
     ///
     /// [`push_cut`]: Scene::push_cut
     /// [`push_surface`]: Scene::push_surface
+    #[allow(clippy::too_many_arguments)]
     pub fn push_sunlit(
         &mut self,
         mesh: MeshId,
         texture: TextureId,
+        bump: TextureId,
         transform: &Transform,
         color: Vec4,
         cut: Cut,
@@ -1064,7 +1072,7 @@ impl Scene {
         instance.cut = cut;
         instance.sun = sun.clamp(0.0, 1.0);
 
-        into.entry((mesh, texture, TextureId::FLAT))
+        into.entry((mesh, texture, bump))
             .or_default()
             .push(instance);
     }
@@ -3005,6 +3013,7 @@ mod tests {
             scene.push_sunlit(
                 MeshId(9),
                 TextureId::WHITE,
+                TextureId::FLAT,
                 &put,
                 Vec4::ONE,
                 Cut::WHOLE,

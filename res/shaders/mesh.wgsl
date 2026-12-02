@@ -1261,6 +1261,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 // not a column of air: where it goes into the planet's shadow it goes out the
 // way the ground does.
 //
+// **The normal comes in rather than being read here**, per the engine's spec 0124. It is
+// `bent` by the bump map, and `bent` takes screen derivatives, which have to
+// be reached by every lane in the group together: this function returns early
+// on `in.sun`, which is as non-uniform as a value gets. The caller bends it
+// before any of that.
+//
 // **The angle without its sign, because a shell has two sides in one place.**
 // A deck you can fly over and stand under is `two_sided`, which is the same
 // surface twice with the normals reversed, and until there was a lambert on
@@ -1271,13 +1277,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 // Which side of the world a point is on is not this term's question and never
 // was. Spec 0121's ball answers it, and answers it the same for both copies,
 // so where the sign would have mattered the world is already in the way.
-fn sun_on_a_sky(in: VertexOutput) -> vec3<f32> {
+fn sun_on_a_sky(in: VertexOutput, facing: vec3<f32>) -> vec3<f32> {
     if in.sun <= 0.0 {
         return vec3<f32>(0.0);
     }
 
     let to_light = normalize(-uniforms.light_direction.xyz);
-    let lambert = abs(dot(normalize(in.normal), to_light));
+    let lambert = abs(dot(facing, to_light));
     let reaches = the_world_in_the_way(in.world_position, to_light, BLOCKED_SOFT);
 
     return uniforms.light_color.rgb * uniforms.light_color.a * lambert * reaches * in.sun;
@@ -1318,8 +1324,14 @@ fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
     let read = textureSample(surface_texture, surface_sampler, in.uv);
     let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
     let base = in.color * sampled;
+    // **Bent before anything branches**, per spec 0124: `bent` takes screen
+    // derivatives and `sun_on_a_sky` returns early. Spec 0124.
+    let facing = bent(normalize(in.normal), in.world_position, in.uv);
 
-    return vec4<f32>(base.rgb * (uniforms.ambient.rgb + sun_on_a_sky(in)), base.a);
+    return vec4<f32>(
+        base.rgb * (uniforms.ambient.rgb + sun_on_a_sky(in, facing)),
+        base.a
+    );
 }
 
 
