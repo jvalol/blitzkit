@@ -56,7 +56,57 @@ impl KeyboardKey {
             _ => return None,
         })
     }
+
+    /// What a script calls this key, if it can call it anything. Spec 0126.
+    ///
+    /// **The inverse of [`KeyboardKey::named`], and written beside it.** The
+    /// recorder used to write `{:?}`, which is this enum's own spelling and
+    /// agrees with the parser only by accident: it does for every letter,
+    /// every digit and the arrows, because the parser lowercases what it is
+    /// given, and it does not for `LShift`, which the parser knows as
+    /// `shift`.
+    ///
+    /// What that cost was a replay of a real session walking where the
+    /// session ran. Every recording Jake has made holds `down LShift`, the
+    /// parser drops it, and the replay diverges from the first stride.
+    ///
+    /// `None` for a key no script can name, which the recorder still writes
+    /// down in the enum's own spelling: unparseable is better than missing,
+    /// and the one is a line somebody can read.
+    pub fn name(&self) -> Option<&'static str> {
+        if let Some(at) = LETTERS.iter().position(|one| one == self) {
+            return Some(LETTER_NAMES[at]);
+        }
+
+        if let Some(at) = DIGITS.iter().position(|one| one == self) {
+            return Some(DIGIT_NAMES[at]);
+        }
+
+        Some(match self {
+            Self::Space => "space",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Escape => "escape",
+            Self::Return => "return",
+            Self::Tab => "tab",
+            Self::LShift => "shift",
+            Self::Equals => "equals",
+            Self::Minus => "minus",
+            _ => return None,
+        })
+    }
 }
+
+/// The letters' own spellings, in `LETTERS` order.
+const LETTER_NAMES: [&str; 26] = [
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
+    "t", "u", "v", "w", "x", "y", "z",
+];
+
+/// And the digits'.
+const DIGIT_NAMES: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 /// `a` to `z`, in order, for `KeyboardKey::named`.
 const LETTERS: [KeyboardKey; 26] = [
@@ -528,6 +578,54 @@ impl KeyboardInput {
 
 #[cfg(test)]
 mod tests {
+
+    /// Spec 0126: every key a script can name says that name back.
+    ///
+    /// **The round trip the recorder depends on.** It writes a key's name
+    /// and the player reads one, and the two were the enum's spelling and
+    /// the parser's: the same for letters, digits and the arrows, and not
+    /// for `LShift`, which a script calls `shift`. A recording of anybody
+    /// running replayed as a walk, and nothing said so.
+    #[test]
+    fn every_key_a_script_can_name_says_that_name_back() {
+        let every: Vec<KeyboardKey> = LETTERS
+            .iter()
+            .chain(DIGITS.iter())
+            .copied()
+            .chain([
+                KeyboardKey::Space,
+                KeyboardKey::Up,
+                KeyboardKey::Down,
+                KeyboardKey::Left,
+                KeyboardKey::Right,
+                KeyboardKey::Escape,
+                KeyboardKey::Return,
+                KeyboardKey::Tab,
+                KeyboardKey::LShift,
+                KeyboardKey::Equals,
+                KeyboardKey::Minus,
+            ])
+            .collect();
+
+        for key in every {
+            let name = key
+                .name()
+                .unwrap_or_else(|| panic!("{:?} has no name", key));
+
+            assert_eq!(
+                KeyboardKey::named(name),
+                Some(key),
+                "{:?} writes {} and that reads back as {:?}",
+                key,
+                name,
+                KeyboardKey::named(name)
+            );
+        }
+
+        // and the one that was wrong, said plainly
+        assert_eq!(KeyboardKey::LShift.name(), Some("shift"));
+        assert_eq!(KeyboardKey::named("LShift"), None);
+    }
     use super::*;
 
     /// Spec 0080: a script says `right` and means a key.

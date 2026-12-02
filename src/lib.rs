@@ -1423,7 +1423,21 @@ impl Recording {
             keyboard::KeyboardKeyState::Pressed => "down",
             keyboard::KeyboardKeyState::Released => "up",
         };
-        let _ = writeln!(self.to, "{:.3} {} {:?}", self.at, way, input.key);
+        // **Its own spelling and not the enum's**, per spec 0126. The two
+        // agree by accident for letters, digits and the arrows, because the
+        // parser lowercases what it is given, and disagree for `LShift`,
+        // which a script calls `shift`. Every recording made before this
+        // replays a run as a walk.
+        match input.key.name() {
+            Some(name) => {
+                let _ = writeln!(self.to, "{:.3} {} {}", self.at, way, name);
+            }
+            // a key no script can name is still written down, because
+            // unparseable is better than missing and the line can be read
+            None => {
+                let _ = writeln!(self.to, "{:.3} {} {:?}", self.at, way, input.key);
+            }
+        }
         self.flush();
     }
 
