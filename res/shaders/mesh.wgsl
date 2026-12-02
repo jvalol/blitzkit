@@ -933,7 +933,7 @@ fn through_a_ball(way: vec3<f32>, middle: vec3<f32>, radius: f32) -> vec2<f32> {
 // returns is worked out from the ray: where it enters the air, where it
 // leaves, and the ground if the ground is in the way. `lighting::through_air`
 // in Rust is the other copy.
-fn the_air_along(way: vec3<f32>, tint: vec4<f32>) -> vec4<f32> {
+fn the_air_along(way: vec3<f32>, tint: vec4<f32>, on: vec3<f32>, floor: f32) -> vec4<f32> {
     let middle = uniforms.air_ball.xyz;
     let ground = uniforms.air_ball.w;
     let top = uniforms.air_top.x;
@@ -942,7 +942,16 @@ fn the_air_along(way: vec3<f32>, tint: vec4<f32>) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
 
-    let sky = through_a_ball(way, middle, ground + top);
+    // **The column runs from this surface's own radius down to its own
+    // floor**, which is what lets a game stack more than one of them: the
+    // air over a cloud deck is one shell and the air under it is another,
+    // so the deck gets the share of the column that is actually in front
+    // of it rather than all of it. `on` is the fragment, which stands on
+    // the shell, so the shell's radius needs no uniform of its own.
+    let over = length(on - middle);
+    let under = ground + clamp(floor, 0.0, 1.0) * top;
+
+    let sky = through_a_ball(way, middle, over);
     if sky.y <= sky.x {
         return vec4<f32>(0.0);
     }
@@ -953,8 +962,8 @@ fn the_air_along(way: vec3<f32>, tint: vec4<f32>) -> vec4<f32> {
     // line rather than the word)
     var starts = max(sky.x, 0.0);
     var ends = sky.y;
-    // and cut at the ground, which the air cannot be seen through
-    let land = through_a_ball(way, middle, ground);
+    // and cut at the floor, which the air cannot be seen through
+    let land = through_a_ball(way, middle, under);
     if land.y > land.x && land.x > starts {
         ends = min(ends, land.x);
     }
@@ -1218,7 +1227,9 @@ fn the_air_here(in: VertexOutput) -> vec4<f32> {
     // other thing hung in its sky: shading it again here is the scene's
     // whole sun on top of a colour that already had it, which the first
     // build did and which read as a blue shroud over the planet.
-    return the_air_along(way, in.color);
+    // spec 0122: one past the flag is this shell's own floor, as a share
+    // of how far the air goes over the ground
+    return the_air_along(way, in.color, in.world_position, in.air - 1.0);
 }
 
 @fragment

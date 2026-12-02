@@ -232,6 +232,11 @@ impl Instance {
     /// stand in for an atmosphere. 0122 draws the atmosphere as one surface
     /// and works the depth out from the ray, so the stack is gone and the
     /// field is the flag that says which surface is the air.
+    ///
+    /// **It carries one past the shell's own floor**, so a game can stack
+    /// two of them round a cloud deck: nought is not air at all, one is a
+    /// shell whose column runs to the ground, and one and a bit is one
+    /// whose column stops that share of the way up.
     pub const NOT_AIR: f32 = 0.0;
 
     /// Whether this one is drawn see-through. Any alpha short of full is, so a
@@ -532,6 +537,28 @@ impl Turned {
     }
 }
 
+/// A ball of air round a ball of ground. Spec 0122.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct Air {
+    /// Where the world's middle is.
+    pub middle: Vec3,
+    /// How far its ground reaches.
+    pub ground: f32,
+    /// And how far the air reaches past that.
+    pub top: f32,
+    /// Where this shell's own column stops, as a share of `top` over the
+    /// ground. Nought is the ground itself.
+    ///
+    /// **A game stacks shells with this.** A world with a cloud deck
+    /// inside its air wants the air over the deck drawn as a shell whose
+    /// column stops at the deck, since one shell drawn in front of
+    /// everything lays its whole column over the deck when only the part
+    /// above the deck is in front of it. Where the shell's own surface
+    /// stands is the mesh's business and the shader reads it off the
+    /// fragment.
+    pub floor: f32,
+}
+
 /// How many boxes a scene may outline in one frame, per spec 0046.
 ///
 /// A whole building's worth and then some. The arcade's is a few hundred, and
@@ -819,16 +846,14 @@ impl Scene {
     /// sample: rgb is what that air lends and alpha is how much of it there
     /// is per metre. `tint` multiplies both.
     ///
-    /// `ball` is where the world's middle is and how far its ground
-    /// reaches; `top` is how far the air reaches past that.
+    /// [`Air`] says where the world is and how far up its air goes.
     pub fn air(
         &mut self,
         mesh: MeshId,
         texture: TextureId,
         transform: &Transform,
         tint: Vec4,
-        ball: (Vec3, f32),
-        top: f32,
+        air: Air,
     ) {
         let into = if self.into_reflections {
             &mut self.reflected
@@ -837,13 +862,15 @@ impl Scene {
         };
 
         let mut instance = Instance::new(transform, tint, 0.0);
-        instance.air = 1.0;
+        // **One past the floor**, so that `NOT_AIR` stays nought and the
+        // flag is still "is this more than nothing".
+        instance.air = 1.0 + air.floor.clamp(0.0, 1.0);
 
         into.entry((mesh, texture, TextureId::FLAT))
             .or_default()
             .push(instance);
 
-        self.air_ball = Some((ball.0, ball.1, top));
+        self.air_ball = Some((air.middle, air.ground, air.top));
     }
 
     /// The ball of air this frame has, if it has one. Spec 0122.
@@ -2967,8 +2994,12 @@ mod tests {
             TextureId::WHITE,
             &Transform::new(),
             Vec4::ONE,
-            (Vec3::new(0.0, -300.0, 0.0), 300.0),
-            60.0,
+            Air {
+                middle: Vec3::new(0.0, -300.0, 0.0),
+                ground: 300.0,
+                top: 60.0,
+                floor: 0.0,
+            },
         );
 
         assert_eq!(
@@ -2983,6 +3014,41 @@ mod tests {
             .count();
 
         assert_eq!(aired, 1, "{} runs are drawn as air and not one", aired);
+
+        // and a shell with a floor carries it one past the flag, so that
+        // nought still means no air at all
+        scene.air(
+            MeshId(3),
+            TextureId::WHITE,
+            &Transform::new(),
+            Vec4::ONE,
+            Air {
+                middle: Vec3::new(0.0, -300.0, 0.0),
+                ground: 300.0,
+                top: 60.0,
+                floor: 0.25,
+            },
+        );
+
+        let floors: Vec<f32> = scene
+            .instances
+            .values()
+            .flatten()
+            .filter(|one| one.air > 0.0)
+            .map(|one| one.air - 1.0)
+            .collect();
+
+        assert_eq!(
+            floors.len(),
+            2,
+            "{} shells of air and not two",
+            floors.len()
+        );
+        assert!(
+            floors.contains(&0.0) && floors.contains(&0.25),
+            "the shells floor at {:?} and not at nought and a quarter",
+            floors
+        );
     }
 
     /// Spec 0122: the shader works the column out the same way
@@ -3013,11 +3079,22 @@ mod tests {
             source.contains("1.0 - exp(-deep * tint.a)"),
             "the shader returns something other than a cover"
         );
-        // the column is cut at the ground, which is the half that reads as
-        // haze over the planet rather than through it
+        // the column is cut at this shell's own floor, which is the half
+        // that reads as haze over the planet rather than through it, and
+        // is what lets two shells stand round a cloud deck
         assert!(
-            source.contains("let land = through_a_ball(way, middle, ground);"),
-            "the shader does not cut the column at the ground"
+            source.contains("let land = through_a_ball(way, middle, under);"),
+            "the shader does not cut the column at its floor"
+        );
+        assert!(
+            source.contains("let under = ground + clamp(floor, 0.0, 1.0) * top;"),
+            "the shader works a shell's floor out some other way"
+        );
+        // and the shell's own radius comes off the fragment rather than a
+        // uniform, so a game may stack as many as it likes
+        assert!(
+            source.contains("let over = length(on - middle);"),
+            "the shader takes a shell's radius from somewhere other than the fragment"
         );
         // one answer, asked by both entry points that draw a surface: the
         // air is a sky mesh in xanadu and need not be in the next game

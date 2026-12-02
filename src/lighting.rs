@@ -169,11 +169,32 @@ pub fn through_air(
     top: f32,
     thick: impl Fn(f32) -> f32,
 ) -> f32 {
+    through_air_between(way, middle, ground, top, ground + top, 0.0, thick)
+}
+
+/// The same, for a shell of air that is not the whole of it. Spec 0122.
+///
+/// `over` is the radius the shell's own surface stands at and `floor` is
+/// where its column stops, as a share of `top` over the ground. A game
+/// stacks these: the air over a cloud deck is one shell and the air under
+/// it is another, so the deck gets the share of the column that is
+/// actually in front of it rather than all of it.
+pub fn through_air_between(
+    way: Vec3,
+    middle: Vec3,
+    ground: f32,
+    top: f32,
+    over: f32,
+    floor: f32,
+    thick: impl Fn(f32) -> f32,
+) -> f32 {
     if top <= 0.0 {
         return 0.0;
     }
 
-    let Some((enters, leaves)) = through_a_ball(way, middle, ground + top) else {
+    let under = ground + floor.clamp(0.0, 1.0) * top;
+
+    let Some((enters, leaves)) = through_a_ball(way, middle, over) else {
         return 0.0;
     };
 
@@ -186,8 +207,8 @@ pub fn through_air(
     let from = enters.max(0.0);
     let mut to = leaves;
 
-    // and cut at the ground, which the air cannot be seen through
-    if let Some((lands, out)) = through_a_ball(way, middle, ground) {
+    // and cut at the floor, which the air cannot be seen through
+    if let Some((lands, out)) = through_a_ball(way, middle, under) {
         if out > lands && lands > from {
             to = to.min(lands);
         }

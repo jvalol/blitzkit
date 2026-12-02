@@ -46,6 +46,21 @@ the air is like at each height. `Scene::air` takes them and `None` is what
 every scene has until it says otherwise, so nothing drawn before this is
 drawn differently.
 
+**And where the shell's own column stops**, as a share of the air's
+height over the ground, which is nought for the ground itself. A game
+with something of its own inside the air wants this: a cloud deck is a
+surface partway up, and a shell drawn in front of everything lays its
+whole column over that deck when only the part above the deck is actually
+in front of it. xanadu's deck sits at 60 metres of its air's 168, which is
+79% of the column behind it, and the planet came back with its weather
+washed out of it. Jake, from a ring: *from orbit, clouds aren't visible*.
+
+Where the shell's own surface stands needs no saying: the fragment is on
+it, so the shader reads the radius off the fragment. That is also what
+would let a game stack shells, though the engine orders a translucent
+surface against its own two sides and not against another mesh, so two
+shells either side of a deck cannot be told which way round to go.
+
 **It is drawn as the air's own outer sphere**, and its depth is not its own
 surface: the fragment works out where its ray enters and leaves the air,
 cuts that at the ground if the ray meets it, and integrates along what is
@@ -113,6 +128,8 @@ against a hundred and twenty-eight, and is one pass rather than seventy-two.
   ground. — `lighting::tests::the_air_is_deepest_where_the_ray_is_longest`
 - It is the same depth whichever end of the ray it is measured
   from. — `lighting::tests::the_air_is_the_same_depth_either_way`
+- A shell carries its own floor, and nought is still no air at
+  all. — `renderer::scene::tests::a_scene_with_no_air_is_the_scene_it_was`
 - The shader works it out the same way the CPU
   does. — `renderer::scene::tests::the_shader_and_the_ball_of_air_agree`
 
