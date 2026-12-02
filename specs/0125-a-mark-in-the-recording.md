@@ -33,10 +33,28 @@ app drains the queue each frame, beside the clock it advances.
 **Dropped where there is no log.** A run nobody is recording would otherwise
 keep every mark it was ever given, for a recording that never starts.
 
+**And a recording's first line is the command that plays it back.** A log of
+input says nothing about the world it was made in: since a game's radius and
+its seed can be flags, the same presses replayed under different ones put the
+camera where it went in a world that is not the world. Jake marked a clip and
+the file could not say which planet it was of, so the seed and the radius had
+to be inferred off the clock.
+
+Written as the command and not as the arguments, with `--record` turned into
+`--play`, so the first line is a line somebody can run: a path is a thing to
+look up. Both spellings of the flag come out as the spaced one, partly so a
+recording reads the same whichever way it was asked for and partly because a
+joined spelling written here is a flag the engine's own help test reads, and
+that list names flags rather than spellings. A comment, like a mark, so it replays as though it were not there.
+And a recording a game asked for itself, rather than through the flag, still
+says where it went.
+
 ## Acceptance criteria
 
 - A marked recording plays back as an unmarked
   one. — `tests::a_marked_recording_plays_back_as_an_unmarked_one`
+- And its first line is the command that plays it
+  back. — `tests::a_recording_says_the_command_that_plays_it_back`
 - And what a recording writes is still what a replay
   reads. — `tests::a_recording_can_be_played_back`
 
@@ -44,6 +62,9 @@ keep every mark it was ever given, for a recording that never starts.
 
 - **xanadu's `C`**, which marks a clip at both ends and prints the command to
   replay the run.
+- **A run's own log**, whose first line reads
+  `--fly --pose 0,70,0,1.7,20,14,5 --day 4000 --seed 123124 --radius 213451
+  --play /tmp/xanadu2.play`.
 
 ## Out of scope
 

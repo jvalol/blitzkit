@@ -846,6 +846,54 @@ struct Pressed {
 #[cfg(not(target_arch = "wasm32"))]
 static MARKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// A run's own arguments, as the arguments that would play it back. Spec
+/// 0125.
+///
+/// **Its own function so it can be asked questions**, since the thing it
+/// reads is the process's command line and a test has only one of those.
+#[cfg(not(target_arch = "wasm32"))]
+fn playing_form(said: &[String], path: &std::path::Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(said.len());
+    let mut n = 0;
+
+    while n < said.len() {
+        // `--record x` and `--record=x` both become the playing form
+        if said[n] == "--record" && n + 1 < said.len() {
+            out.push(String::from("--play"));
+            out.push(said[n + 1].clone());
+            n += 2;
+
+            continue;
+        }
+
+        // **And written apart rather than joined**, both because the two
+        // spellings should come out as one and because a `--record=` in
+        // here is a flag `the_help_names_every_flag_the_engine_takes`
+        // reads, and the list names the flag and not the spelling.
+        if let Some((flag, rest)) = said[n].split_once('=') {
+            if flag == "--record" {
+                out.push(String::from("--play"));
+                out.push(String::from(rest));
+                n += 1;
+
+                continue;
+            }
+        }
+
+        out.push(said[n].clone());
+        n += 1;
+    }
+
+    // and a recording nobody asked for on the command line still says where
+    // it went, since a game may have asked for it another way
+    if !out.iter().any(|one| one.starts_with("--play")) {
+        out.push(String::from("--play"));
+        out.push(path.display().to_string());
+    }
+
+    out
+}
+
 /// Write a line of your own into `--record`'s log. Spec 0125.
 ///
 /// **For marking a clip inside a session.** A recording is the whole run, and
@@ -1396,10 +1444,16 @@ struct Recording {
 impl Recording {
     fn new(path: &std::path::Path) -> Option<Self> {
         match std::fs::File::create(path) {
-            Ok(file) => Some(Self {
-                to: std::io::BufWriter::new(file),
-                at: 0.0,
-            }),
+            Ok(file) => {
+                let mut recording = Self {
+                    to: std::io::BufWriter::new(file),
+                    at: 0.0,
+                };
+
+                recording.said_what_made_it(path);
+
+                Some(recording)
+            }
             Err(why) => {
                 eprintln!("{} could not be written: {}", path.display(), why);
 
@@ -1457,6 +1511,32 @@ impl Recording {
             self.at,
             said.replace('"', "")
         );
+        self.flush();
+    }
+
+    /// The command that would play this recording back, as its first line.
+    /// Spec 0125.
+    ///
+    /// **Because a log of input says nothing about the world it was made
+    /// in.** Since the arcade's radius and its seed became flags, a
+    /// recording replayed under different ones is a replay of the same
+    /// presses in another place: the camera goes where it went and the
+    /// world is not the world. Jake marked a clip and the file could not
+    /// say which planet it was of, so the seed and the radius had to be
+    /// inferred off the clock.
+    ///
+    /// **Written as the command and not as the arguments**, with `--record`
+    /// turned into `--play`, so the first line of a recording is a line
+    /// somebody can run. A path is a thing to look up.
+    ///
+    /// A comment, like a mark, so it replays as though it were not there.
+    fn said_what_made_it(&mut self, path: &std::path::Path) {
+        use std::io::Write;
+
+        let said: Vec<String> = std::env::args().skip(1).collect();
+        let out = playing_form(&said, path);
+
+        let _ = writeln!(self.to, "# {}", out.join(" "));
         self.flush();
     }
 
@@ -2281,6 +2361,44 @@ mod tests {
                 flag
             );
         }
+    }
+
+    /// Spec 0125: a recording's first line is the command that plays it
+    /// back.
+    ///
+    /// **Because a log of input says nothing about the world it was made
+    /// in.** Since a game's radius and its seed can be flags, the same
+    /// presses replayed under different ones put the camera where it went in
+    /// a world that is not the world. Jake marked a clip and the file could
+    /// not say which planet it was of.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_recording_says_the_command_that_plays_it_back() {
+        let path = std::path::Path::new("/tmp/one.play");
+        let said = |words: &[&str]| -> Vec<String> {
+            words.iter().map(|one| String::from(*one)).collect()
+        };
+
+        // the flag turns round, and everything else is left alone
+        assert_eq!(
+            playing_form(
+                &said(&["--fly", "--record", "/tmp/one.play", "--seed", "7"]),
+                path
+            ),
+            said(&["--fly", "--play", "/tmp/one.play", "--seed", "7"])
+        );
+
+        // both spellings of it
+        assert_eq!(
+            playing_form(&said(&["--record=/tmp/one.play", "--radius", "900"]), path),
+            said(&["--play", "/tmp/one.play", "--radius", "900"])
+        );
+
+        // and a recording a game asked for itself still says where it went
+        assert_eq!(
+            playing_form(&said(&["--fly"]), path),
+            said(&["--fly", "--play", "/tmp/one.play"])
+        );
     }
 
     /// Spec 0125: a mark is a comment, so a marked recording plays back as
