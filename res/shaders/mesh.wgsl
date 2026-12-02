@@ -1260,13 +1260,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 // `BLOCKED_SOFT` rather than `AIR_TWILIGHT`, because a deck is a surface and
 // not a column of air: where it goes into the planet's shadow it goes out the
 // way the ground does.
+//
+// **The angle without its sign, because a shell has two sides in one place.**
+// A deck you can fly over and stand under is `two_sided`, which is the same
+// surface twice with the normals reversed, and until there was a lambert on
+// it the two copies drew the same colour. With one they disagree: the lit
+// copy and the dark copy blend over each other and the deck comes out at
+// about half the light everywhere, with the terminator washed nearly flat.
+//
+// Which side of the world a point is on is not this term's question and never
+// was. Spec 0121's ball answers it, and answers it the same for both copies,
+// so where the sign would have mattered the world is already in the way.
 fn sun_on_a_sky(in: VertexOutput) -> vec3<f32> {
     if in.sun <= 0.0 {
         return vec3<f32>(0.0);
     }
 
     let to_light = normalize(-uniforms.light_direction.xyz);
-    let lambert = max(dot(normalize(in.normal), to_light), 0.0);
+    let lambert = abs(dot(normalize(in.normal), to_light));
     let reaches = the_world_in_the_way(in.world_position, to_light, BLOCKED_SOFT);
 
     return uniforms.light_color.rgb * uniforms.light_color.a * lambert * reaches * in.sun;
