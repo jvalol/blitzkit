@@ -367,6 +367,37 @@ fn asked_to_play() -> Option<std::path::PathBuf> {
     one_argument("--play").map(std::path::PathBuf::from)
 }
 
+/// Whether this run's frames are being written to a file rather than drawn
+/// for whoever is at the machine. Spec 0130.
+///
+/// **A game asks because a frame on its way to a file is a frame a stranger
+/// will see.** xanadu draws a plate carrying the command the run was typed
+/// as, which is its own words coming back for a run somebody makes and a temp
+/// path on the staging machine for a run this writes out. It went on the site
+/// and was a step away from YouTube with that path across the top of it; see
+/// xanadu's spec 0159 for the whole of that.
+///
+/// **Both ways a frame leaves, not only film.** `--picture-to` stages a still
+/// the same way `--film-to` stages a clip, and `./refresh-screenshots` makes
+/// the twelve-panel grid of xanadu's rooms with it. A rule that covered film
+/// alone would have left every staged still carrying the plate.
+///
+/// Asked of [`frames_asked_for`] rather than of the flags, so the engine
+/// names them in one place: which flag writes a frame out is a question it
+/// already answers, and a game asking the flags itself is that answer
+/// written twice.
+///
+/// Nothing on wasm, where there is no command line and nowhere to write.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn writing_frames() -> bool {
+    frames_asked_for(std::env::args()).is_some()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn writing_frames() -> bool {
+    false
+}
+
 /// `--name value` or `--name=value`, whichever was written.
 ///
 /// **Public, because it is the project's argument parser and it was already
