@@ -927,6 +927,10 @@ pub fn mark(said: &str) {
 #[cfg(target_arch = "wasm32")]
 pub fn mark(_said: &str) {}
 
+// Only the native side reads a play log from a file, so only the native side
+// has a comment to take out. Without the gate this is dead code in every
+// browser build, which is eighteen copies of one warning.
+#[cfg(not(target_arch = "wasm32"))]
 fn without_a_comment(line: &str) -> &str {
     let mut quoted = false;
 
