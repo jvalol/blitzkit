@@ -7512,7 +7512,7 @@ mod tests {
     fn each_mirror_is_drawn_once_for_the_screen_and_once_for_the_other() {
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
 
         let ahead = Mirror {
             target: TextureId(1),
@@ -7598,7 +7598,7 @@ mod tests {
     fn a_single_mirror_is_drawn_from_the_eye_as_it_always_was() {
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
 
         let one = Mirror {
             target: TextureId(1),
@@ -7613,7 +7613,7 @@ mod tests {
 
         assert_eq!(order.len(), 1);
         assert_eq!(order[0].1.position, plainly.position);
-        assert_eq!(order[0].1.target, plainly.target);
+        assert_eq!(order[0].1.aim(), plainly.aim());
     }
 
     /// Spec 0095. Edge on, every mirror is still drawn, both pictures of it.
@@ -7627,7 +7627,7 @@ mod tests {
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
         // straight along both planes, so neither dot comes out positive
-        eye.target = glam::Vec3::X;
+        eye.look_at(glam::Vec3::X);
 
         let walls = [
             Mirror {
@@ -8788,7 +8788,7 @@ mod asked {
         // block behind the eye for the glass to have something to show
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         let glass_at = glam::Vec3::new(0.0, 0.0, -4.0);
@@ -8883,7 +8883,7 @@ mod asked {
 
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         let mut scene = Scene::new();
@@ -8977,7 +8977,7 @@ mod asked {
 
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         let shot = |renderer: &mut Renderer, over: bool| {
@@ -9068,7 +9068,7 @@ mod asked {
 
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         let mut scene = Scene::new();
@@ -9150,7 +9150,7 @@ mod asked {
 
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         // half alpha, so it lands in the translucent runs rather than the
@@ -9239,7 +9239,7 @@ mod asked {
 
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         // `None` draws no backdrop at all, which is what says the other two
@@ -9304,7 +9304,7 @@ mod asked {
 
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         let shot = |renderer: &mut Renderer, index: f32| {
@@ -9382,7 +9382,7 @@ mod asked {
 
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         let covered = |renderer: &mut Renderer, round: bool| {
@@ -9457,7 +9457,7 @@ mod asked {
 
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         let red = |renderer: &mut Renderer, roofed: bool| {
@@ -9547,7 +9547,7 @@ mod asked {
         // the eye between them, looking at the far one
         let mut eye = Camera::new();
         eye.position = glam::Vec3::ZERO;
-        eye.target = -glam::Vec3::Z;
+        eye.look_at(-glam::Vec3::Z);
         renderer.set_camera(eye);
 
         let mut scene = Scene::new();

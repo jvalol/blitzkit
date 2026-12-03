@@ -529,13 +529,15 @@ impl Game for Stacking {
             );
         }
 
-        camera.target = vec3(0.0, 2.0, 0.0);
-        camera.position = camera.target
+        let watching = vec3(0.0, 2.0, 0.0);
+
+        camera.position = watching
             + vec3(
                 self.camera_angle.sin() * self.distance,
                 self.distance * 0.35,
                 self.camera_angle.cos() * self.distance,
             );
+        camera.look_at(watching);
 
         // Picking happens here because this is where the camera is. It is a
         // frame behind the click that reads it, which at any frame rate worth

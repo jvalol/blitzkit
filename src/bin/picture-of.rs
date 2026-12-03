@@ -263,7 +263,7 @@ fn standing(middle: Vec3, radius: f32, asked: &Asked) -> Camera {
             pitch.sin(),
             turn.cos() * pitch.cos(),
         ) * out;
-    camera.target = middle;
+    camera.look_at(middle);
     camera.near = (out - radius * 2.0).max(radius * 0.01);
     camera.far = out + radius * 4.0;
 

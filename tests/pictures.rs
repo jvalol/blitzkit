@@ -89,7 +89,7 @@ fn shots() -> Vec<Shot> {
             },
             camera: |camera| {
                 camera.position = vec3(4.2, 2.6, 5.4);
-                camera.target = vec3(-0.4, 0.7, 0.0);
+                camera.look_at(vec3(-0.4, 0.7, 0.0));
             },
         },
         // the specular highlight and the normal matrix spec 0060 rebuilt in
@@ -106,7 +106,7 @@ fn shots() -> Vec<Shot> {
             },
             camera: |camera| {
                 camera.position = vec3(0.0, 2.0, 6.0);
-                camera.target = vec3(0.0, 1.0, 0.0);
+                camera.look_at(vec3(0.0, 1.0, 0.0));
             },
         },
         // spec 0098: a surface that traces the scene rather than sampling a
@@ -168,7 +168,7 @@ fn shots() -> Vec<Shot> {
             },
             camera: |camera| {
                 camera.position = vec3(0.0, 1.1, 4.4);
-                camera.target = vec3(0.0, 0.9, 1.0);
+                camera.look_at(vec3(0.0, 0.9, 1.0));
             },
         },
         // spec 0051's whole reason, which was tested by counting distinct
@@ -186,7 +186,7 @@ fn shots() -> Vec<Shot> {
             },
             camera: |camera| {
                 camera.position = vec3(0.0, 0.0, 33_280.0 - 0.08);
-                camera.target = vec3(0.0, 0.0, 33_280.0);
+                camera.look_at(vec3(0.0, 0.0, 33_280.0));
                 camera.near = 0.01;
                 camera.far = 10.0;
             },
@@ -214,7 +214,7 @@ fn shots() -> Vec<Shot> {
             },
             camera: |camera| {
                 camera.position = vec3(5.0, 4.0, 7.0);
-                camera.target = vec3(0.0, 1.0, 0.0);
+                camera.look_at(vec3(0.0, 1.0, 0.0));
             },
         },
         // spec 0063: a run the game handed over once, far enough out that
@@ -245,7 +245,7 @@ fn shots() -> Vec<Shot> {
             },
             camera: |camera| {
                 camera.position = vec3(0.0, 0.07, 33_280.0 - 0.35);
-                camera.target = vec3(0.0, 0.0, 33_280.0);
+                camera.look_at(vec3(0.0, 0.0, 33_280.0));
                 camera.near = 0.01;
                 camera.far = 10.0;
             },
@@ -274,7 +274,7 @@ fn shots() -> Vec<Shot> {
             },
             camera: |camera| {
                 camera.position = vec3(0.0, 9.0, 26.0);
-                camera.target = vec3(0.0, 0.0, 0.0);
+                camera.look_at(vec3(0.0, 0.0, 0.0));
             },
         },
         // spec 0075: a pool over a pale floor, from low enough that the far
@@ -299,7 +299,7 @@ fn shots() -> Vec<Shot> {
             },
             camera: |camera| {
                 camera.position = vec3(0.0, 4.0, 14.0);
-                camera.target = vec3(0.0, 1.4, 0.0);
+                camera.look_at(vec3(0.0, 1.4, 0.0));
             },
         },
         // the see-through pass and its ordering, per spec 0018
@@ -319,7 +319,7 @@ fn shots() -> Vec<Shot> {
             },
             camera: |camera| {
                 camera.position = vec3(0.0, 2.0, 7.0);
-                camera.target = vec3(0.0, 1.0, 0.0);
+                camera.look_at(vec3(0.0, 1.0, 0.0));
             },
         },
     ]
@@ -1290,7 +1290,7 @@ mod pictures {
 
             let mut camera = Camera::new();
             camera.position = vec3(0.0, 0.0, 2.0);
-            camera.target = Vec3::ZERO;
+            camera.look_at(Vec3::ZERO);
 
             renderer.draw_to(target, &camera, &scene, &Geometry::new());
 
@@ -1614,7 +1614,7 @@ mod bumps {
             let mut camera = Camera::new();
 
             camera.position = vec3(0.0, 10.0, 6.0);
-            camera.target = Vec3::ZERO;
+            camera.look_at(Vec3::ZERO);
             renderer.set_camera(camera);
 
             renderer.picture(&scene, &Geometry::new(), &TextRenderer::new())

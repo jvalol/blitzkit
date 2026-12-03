@@ -255,12 +255,12 @@ impl Game for Ripple {
             220.0,
         );
 
-        camera.target = Vec3::ZERO;
         camera.position = vec3(
             self.angle.sin() * self.distance,
             self.distance * 0.45,
             self.angle.cos() * self.distance,
         );
+        camera.look_at(Vec3::ZERO);
     }
 
     fn process_keyboard(&mut self, input: KeyboardInput) {

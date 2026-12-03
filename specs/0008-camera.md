@@ -9,12 +9,12 @@ A viewpoint a game can move, which is what separates a 3D scene from a picture.
 
 ## Behavior
 
-A `Camera` holds a position, a target it looks at, an up direction, a vertical
+A `Camera` holds a position, the direction it looks, an up direction, a vertical
 field of view, and near and far planes. It produces a view matrix and a
 projection matrix, and the engine sends their product to the GPU in a uniform,
 the same way the screen size uniform already works. The matrices come from
-`glam::camera::rh::proj::directx::perspective` and `look_at_mat4`, per spec
-0007.
+`glam::camera::rh::proj::directx::perspective` and `look_to_mat4`, per spec
+0007. A direction and not a point since spec 0128.
 
 The aspect ratio comes from the surface and is updated on resize, so the picture
 doesn't stretch. The uniform is written once per frame rather than per object.
@@ -41,7 +41,7 @@ separate pipelines and always have been.
 - Aspect ratio follows the window. — `camera::tests::the_viewport_is_kept_and_aspect_still_follows_it`
 - The default camera can see the origin. — `camera::tests::the_default_camera_sees_the_origin`
 - Panning the camera slides the world across the screen. — `camera::tests::moving_the_camera_changes_the_view`
-- Moving the position alone keeps the target centered, since the camera looks at it. — `camera::tests::the_target_stays_centered_when_the_camera_orbits`
+- Moving the position alone keeps the direction it looks, per spec 0128, so what it was looking at slides off. — `camera::tests::moving_the_eye_keeps_the_way_it_looks`
 
 ### Verified by hand
 

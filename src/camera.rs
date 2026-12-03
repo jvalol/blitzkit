@@ -188,8 +188,21 @@ fn sheared(projection: Mat4, view: Mat4, plane: Vec4) -> Mat4 {
 #[derive(Debug, Copy, Clone)]
 pub struct Camera {
     pub position: Vec3,
-    /// The point the camera looks at.
-    pub target: Vec3,
+    /// Which way it looks, as a unit vector.
+    ///
+    /// **Private, and that is the whole of spec 0128.** A camera used to
+    /// hold the point it looked at, and a game standing a long way from the
+    /// origin set that point as `position + facing`. A unit vector added to
+    /// a position six hundred kilometres out does not survive: f32 steps
+    /// 6.25 cm there, so `target - position` gave the direction back with
+    /// most of it rounded away. Measured on xanadu's orbit, the aim was off
+    /// by a median 0.70 degrees and a worst of 1.87, a fresh wrong number
+    /// every frame, which is a view shaking 13 pixels and sometimes 34.
+    ///
+    /// A direction has no position in it and cannot be damaged that way.
+    /// Set it with [`Camera::look_along`], or [`Camera::look_at`] when what
+    /// you have is a point.
+    aim: Vec3,
     pub up: Vec3,
     /// Vertical field of view, in radians.
     pub fov_y: f32,
@@ -210,9 +223,11 @@ pub struct Camera {
 
 impl Camera {
     pub fn new() -> Self {
+        let position = Vec3::new(0.0, 1.0, 5.0);
+
         Self {
-            position: Vec3::new(0.0, 1.0, 5.0),
-            target: Vec3::ZERO,
+            position,
+            aim: (Vec3::ZERO - position).normalize(),
             up: Vec3::Y,
             fov_y: 60f32.to_radians(),
             near: 0.1,
@@ -240,7 +255,42 @@ impl Camera {
     }
 
     pub fn view(&self) -> Mat4 {
-        glam::camera::rh::view::look_at_mat4(self.position, self.target, self.up)
+        glam::camera::rh::view::look_to_mat4(self.position, self.aim, self.up)
+    }
+
+    /// Which way it looks, as a unit vector.
+    pub fn aim(&self) -> Vec3 {
+        self.aim
+    }
+
+    /// A point it is looking at, one metre ahead of the eye.
+    ///
+    /// **For reading and not for aiming.** It is the eye plus the aim, so at
+    /// a position far from the origin it is the lossy pair spec 0128 exists
+    /// to stop being the stored form. Anything that wants the direction
+    /// should ask for [`Camera::aim`].
+    pub fn target(&self) -> Vec3 {
+        self.position + self.aim
+    }
+
+    /// Look this way. Spec 0128.
+    ///
+    /// The length does not matter and a direction of nothing leaves the
+    /// camera looking where it was, rather than sending the view to NaN.
+    pub fn look_along(&mut self, direction: Vec3) {
+        if let Some(unit) = direction.try_normalize() {
+            self.aim = unit;
+        }
+    }
+
+    /// Look at this point.
+    ///
+    /// The same as [`Camera::look_along`] of the way from the eye to it, and
+    /// a point the camera is already standing on leaves the aim alone. Set
+    /// the position first: this reads it, so aiming and then moving leaves
+    /// the camera pointing the way it was and not at the point.
+    pub fn look_at(&mut self, point: Vec3) {
+        self.look_along(point - self.position);
     }
 
     pub fn projection(&self) -> Mat4 {
@@ -317,8 +367,7 @@ impl Camera {
     /// multiplies anything, so what the GPU adds a centimetre to is a small
     /// number and every digit survives. See spec 0051.
     pub fn view_projection_from_the_eye(&self) -> Mat4 {
-        let look =
-            glam::camera::rh::view::look_at_mat4(Vec3::ZERO, self.target - self.position, self.up);
+        let look = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, self.aim, self.up);
 
         self.projection() * look
     }
@@ -377,10 +426,13 @@ impl Camera {
 
         Self {
             position: across.transform_point3(self.position),
-            target: across.transform_point3(self.target),
-            // a direction, so it turns without picking up the plane's
-            // offset. Moved as a point it would tilt the mirror image by
-            // however far the glass is from the origin.
+            // both directions, so they turn without picking up the plane's
+            // offset. Moved as a point either would tilt the mirror image
+            // by however far the glass is from the origin. Reflecting the
+            // aim is exactly reflecting the old target point: the plane's
+            // translation cancels in `target - position`, which is what
+            // that pair was ever read for.
+            aim: across.transform_vector3(self.aim).normalize_or(self.aim),
             up: across.transform_vector3(self.up),
             ..*self
         }
@@ -443,7 +495,7 @@ mod tests {
     fn a_frustum_holds_what_is_in_front_of_it() {
         let mut camera = Camera::new();
         camera.position = Vec3::ZERO;
-        camera.target = -Vec3::Z;
+        camera.look_at(-Vec3::Z);
         camera.fov_y = 60f32.to_radians();
 
         let seen = camera.frustum();
@@ -479,7 +531,7 @@ mod tests {
     fn a_frustum_holds_a_sphere_it_only_clips() {
         let mut camera = Camera::new();
         camera.position = Vec3::ZERO;
-        camera.target = -Vec3::Z;
+        camera.look_at(-Vec3::Z);
         camera.fov_y = 60f32.to_radians();
 
         let seen = camera.frustum();
@@ -538,7 +590,7 @@ mod tests {
     fn the_sides_of_a_frustum_measure_in_metres() {
         let mut camera = Camera::new();
         camera.position = Vec3::ZERO;
-        camera.target = -Vec3::Z;
+        camera.look_at(-Vec3::Z);
         camera.fov_y = 60f32.to_radians();
 
         let seen = camera.frustum();
@@ -583,7 +635,7 @@ mod tests {
         assert!(eye.truncate().length() < 1e-5, "eye was {:?}", eye);
 
         // and it looks down -z, so the target is in front of it
-        let target = camera.view() * camera.target.extend(1.0);
+        let target = camera.view() * camera.target().extend(1.0);
         assert!(target.z < 0.0, "target was {:?}", target);
     }
 
@@ -665,7 +717,7 @@ mod tests {
     fn looking() -> Camera {
         let mut camera = Camera::new();
         camera.position = vec3(0.0, 0.0, 10.0);
-        camera.target = Vec3::ZERO;
+        camera.look_at(Vec3::ZERO);
         camera.set_viewport(1600.0, 900.0);
 
         camera
@@ -676,7 +728,7 @@ mod tests {
         let camera = looking();
         let ray = camera.ray_through(camera.viewport() * 0.5);
 
-        let toward = (camera.target - camera.position).normalize();
+        let toward = camera.aim();
 
         assert!(
             ray.direction.dot(toward) > 0.9999,
@@ -834,16 +886,81 @@ mod tests {
         assert!(!is_on_screen(&camera, Vec3::new(0.0, 1.0, 10.0)));
     }
 
+    /// Spec 0128: an aim is the same direction however far from the origin
+    /// the eye stands.
+    ///
+    /// **The fault this closes, in one number.** xanadu rode an orbit six
+    /// hundred kilometres out and set its aim as `position + facing`. f32
+    /// steps 6.25 cm out there, so the unit vector landed on that grid and
+    /// came back out of `target - position` with most of itself gone: over
+    /// 200 frames of one ride the aim was off by a median 0.70 degrees and a
+    /// worst of 1.87, a fresh wrong number every frame, which is a view that
+    /// shakes by 13 pixels and sometimes 34. A direction has no position in
+    /// it, so there is nothing for the eye's own magnitude to round away.
+    #[test]
+    fn an_aim_survives_a_long_way_from_the_origin() {
+        let truth = Vec3::new(0.3, -0.82, 0.49).normalize();
+
+        for out in [0.0f32, 1_000.0, 320_000.0, 600_000.0, 2_000_000.0] {
+            let mut camera = Camera::new();
+            camera.position = Vec3::splat(out);
+            camera.look_along(truth);
+
+            let off = camera.aim().dot(truth).clamp(-1.0, 1.0).acos().to_degrees();
+
+            assert!(
+                off < 1e-3,
+                "{} m out, the aim was {} degrees off and came out {}",
+                out,
+                off,
+                camera.aim()
+            );
+        }
+    }
+
+    /// And through the matrix the GPU is actually handed, which is where it
+    /// mattered.
+    ///
+    /// Spec 0051 shifts the world so the eye is at nought, and that shift
+    /// cannot help an aim already rounded away before it: the matrix was
+    /// built from `target - position`, so the view was turned by whatever
+    /// the rounding came to. A thing dead ahead lands in the middle of the
+    /// picture, at any distance from the origin.
+    #[test]
+    fn the_eyes_own_matrix_keeps_the_aim_a_long_way_out() {
+        let truth = Vec3::new(0.3, -0.82, 0.49).normalize();
+
+        for out in [0.0f32, 320_000.0, 600_000.0] {
+            let mut camera = Camera::new();
+            camera.set_viewport(1920.0, 1080.0);
+            camera.position = Vec3::splat(out);
+            camera.look_along(truth);
+
+            // a hundred metres straight ahead, in the shifted world
+            let clip = camera.view_projection_from_the_eye() * (truth * 100.0).extend(1.0);
+
+            assert!(clip.w > 0.0, "{} m out, it came out behind the camera", out);
+            assert!(
+                (clip.x / clip.w).abs() < 1e-4 && (clip.y / clip.w).abs() < 1e-4,
+                "{} m out, a thing dead ahead landed at {}, {}",
+                out,
+                clip.x / clip.w,
+                clip.y / clip.w
+            );
+        }
+    }
+
     #[test]
     fn moving_the_camera_changes_the_view() {
         let camera = Camera::new();
         let before = camera.view();
 
-        // a pan: position and target move together, so the camera keeps facing
-        // the same way and the world slides across the screen
+        // a pan: the eye moves and the camera keeps facing the same way, so
+        // the world slides across the screen. Spec 0128 is why there is one
+        // line here and not two: the aim is a direction, so moving the eye
+        // leaves it alone and there is nothing to move along with it.
         let mut panned = camera;
         panned.position += Vec3::new(2.0, 0.0, 0.0);
-        panned.target += Vec3::new(2.0, 0.0, 0.0);
 
         assert_ne!(before, panned.view());
 
@@ -855,17 +972,41 @@ mod tests {
         );
     }
 
+    /// Spec 0128: moving the eye keeps the way the camera looks, and not
+    /// the point it was looking at.
+    ///
+    /// **Which is the opposite of what this test used to say.** A camera held
+    /// the point, so moving the position alone swung it round to keep that
+    /// point in the middle of the picture. Nothing leaned on that: every call
+    /// site in the engine and in all fourteen games sets the aim after the
+    /// position, every frame, so each of them aims itself afresh anyway.
     #[test]
-    fn the_target_stays_centered_when_the_camera_orbits() {
-        // moving the position alone swings the camera around, since it keeps
-        // looking at its target
-        let mut orbited = Camera::new();
-        orbited.position = Vec3::new(4.0, 2.0, -3.0);
+    fn moving_the_eye_keeps_the_way_it_looks() {
+        let mut camera = Camera::new();
+        camera.look_at(Vec3::ZERO);
 
-        let clip = orbited.view_projection() * orbited.target.extend(1.0);
+        let aimed = camera.aim();
+        let was = camera.view_projection() * Vec3::ZERO.extend(1.0);
+        assert!((was.x / was.w).abs() < 1e-5, "the origin starts centred");
 
-        assert!((clip.x / clip.w).abs() < 1e-5);
-        assert!((clip.y / clip.w).abs() < 1e-5);
+        // two metres to the right, and nothing said to look anywhere
+        camera.position += Vec3::new(2.0, 0.0, 0.0);
+
+        assert!(
+            camera.aim().distance(aimed) < 1e-6,
+            "the aim came out {} rather than {}",
+            camera.aim(),
+            aimed
+        );
+
+        // so the origin is off to one side now rather than still centred
+        let now = camera.view_projection() * Vec3::ZERO.extend(1.0);
+        assert!(now.w > 0.0, "the origin is still in front of the camera");
+        assert!(
+            now.x / now.w < -1e-3,
+            "the origin should have slid left, and sat at {}",
+            now.x / now.w
+        );
     }
 
     /// Spec 0051: moving the world under the eye puts a thing in the same
@@ -874,7 +1015,7 @@ mod tests {
     fn the_eye_at_the_origin_sees_what_the_eye_in_the_world_saw() {
         let mut camera = Camera::new();
         camera.position = Vec3::new(3.0, 2.0, 40.0);
-        camera.target = Vec3::new(-1.0, 0.5, 0.0);
+        camera.look_at(Vec3::new(-1.0, 0.5, 0.0));
         camera.viewport = Vec2::new(1600.0, 900.0);
 
         let world = camera.view_projection();
@@ -908,7 +1049,7 @@ mod tests {
     fn standing_at(position: Vec3, target: Vec3) -> Camera {
         let mut camera = Camera::new();
         camera.position = position;
-        camera.target = target;
+        camera.look_at(target);
         camera.set_viewport(800.0, 600.0);
         camera
     }
@@ -929,9 +1070,9 @@ mod tests {
         assert!(seen.position.z.abs() < 1e-5);
         // and it looks back the way it came
         assert!(
-            seen.target.x < seen.position.x,
+            seen.target().x < seen.position.x,
             "looking away from the glass: at {} from {}",
-            seen.target,
+            seen.target(),
             seen.position
         );
     }
@@ -965,7 +1106,7 @@ mod tests {
             .behind(GLASS_ON, GLASS_FACES);
 
         assert!(back.position.distance(camera.position) < 1e-5);
-        assert!(back.target.distance(camera.target) < 1e-5);
+        assert!(back.aim().distance(camera.aim()) < 1e-5);
         assert!(back.up.distance(camera.up) < 1e-5);
     }
 
@@ -992,7 +1133,7 @@ mod tests {
 
         assert!(seen.position.is_finite(), "{}", seen.position);
         assert!(seen.position.distance(camera.position) < 1e-5);
-        assert!(seen.target.distance(camera.target) < 1e-5);
+        assert!(seen.aim().distance(camera.aim()) < 1e-5);
         assert!(seen.up.distance(camera.up) < 1e-5);
     }
 
@@ -1205,7 +1346,7 @@ mod tests {
         let plain = at_the_glass();
         let clipped = plain.clipped_at(GLASS_ON, GLASS_FACES);
 
-        let away = (plain.target - plain.position).normalize();
+        let away = plain.aim();
 
         for metres in [4.0f32, 10.0, 30.0, 60.0] {
             let at = plain.position + away * metres;
@@ -1246,7 +1387,7 @@ mod tests {
         let camera = at_the_glass().clipped_at(GLASS_ON, GLASS_FACES);
         let plain = at_the_glass();
 
-        let away = (plain.target - plain.position).normalize();
+        let away = plain.aim();
         // the two directions across the picture, from the camera's own frame
         let right = away.cross(Vec3::Y).normalize();
         let up = right.cross(away).normalize();

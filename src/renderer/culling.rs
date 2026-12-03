@@ -493,7 +493,7 @@ mod tests {
     fn looking() -> Camera {
         let mut camera = Camera::new();
         camera.position = Vec3::ZERO;
-        camera.target = -Vec3::Z;
+        camera.look_at(-Vec3::Z);
         camera.near = 0.1;
         camera.far = 100.0;
 
@@ -642,7 +642,7 @@ mod tests {
         for (x, z) in [(0.0f32, 0.0), (6.0, -3.0), (-11.0, 8.0)] {
             for turn in [0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0] {
                 camera.position = Vec3::new(x, 1.6, z);
-                camera.target = camera.position + Vec3::new(turn.cos(), -0.2, turn.sin());
+                camera.look_along(Vec3::new(turn.cos(), -0.2, turn.sin()));
 
                 let seen = Seen::Through(camera.frustum());
 

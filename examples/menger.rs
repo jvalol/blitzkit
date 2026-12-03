@@ -155,7 +155,7 @@ impl Game for Menger {
         scene.light.direction = vec3(-0.12, -1.0, -0.16).normalize();
 
         camera.position = self.rotation.mul_vec3(Vec3::ZERO) + vec3(0.0, SIZE * 0.5, self.distance);
-        camera.target = Vec3::ZERO;
+        camera.look_at(Vec3::ZERO);
     }
 
     fn process_keyboard(&mut self, input: KeyboardInput) {

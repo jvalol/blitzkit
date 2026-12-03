@@ -153,7 +153,7 @@ impl Game for Hilbert {
         );
 
         camera.position = self.rotation.mul_vec3(Vec3::ZERO) + vec3(0.0, SIZE * 0.5, self.distance);
-        camera.target = Vec3::ZERO;
+        camera.look_at(Vec3::ZERO);
     }
 
     fn process_keyboard(&mut self, input: KeyboardInput) {

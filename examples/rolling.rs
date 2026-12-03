@@ -175,13 +175,13 @@ impl Game for Rolling {
         );
 
         // the camera trails the ball
-        camera.target = self.position;
         camera.position = self.position
             + vec3(
                 self.camera_angle.sin() * self.distance,
                 self.distance * 0.6,
                 self.camera_angle.cos() * self.distance,
             );
+        camera.look_at(self.position);
     }
 
     fn process_keyboard(&mut self, input: KeyboardInput) {

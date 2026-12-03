@@ -348,7 +348,7 @@ impl Game for Cubes {
             self.height,
             orbit.cos() * self.distance,
         );
-        camera.target = Vec3::ZERO;
+        camera.look_at(Vec3::ZERO);
     }
 
     fn process_keyboard(&mut self, input: KeyboardInput) {

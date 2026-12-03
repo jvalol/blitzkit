@@ -369,7 +369,7 @@ impl Game for Tunnel {
         // sitting a little back from the ship itself, looking where it is going
         let at = self.position();
         camera.position = at - heading(self.travelled) * 1.2;
-        camera.target = at + heading(self.travelled) * 30.0;
+        camera.look_along(heading(self.travelled));
     }
 
     fn process_keyboard(&mut self, input: KeyboardInput) {

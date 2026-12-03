@@ -830,7 +830,7 @@ impl Game for Load {
                 let out = SPREAD * 1.35;
 
                 camera.position = vec3(turn.sin() * out, SPREAD * 0.35, turn.cos() * out);
-                camera.target = Vec3::ZERO;
+                camera.look_at(Vec3::ZERO);
                 camera.far = SPREAD * 6.0;
             }
             // in the middle of the shell, looking out and turning, which
@@ -838,7 +838,7 @@ impl Game for Load {
             // points
             Spread::Shell => {
                 camera.position = Vec3::ZERO;
-                camera.target = vec3(turn.sin(), turn.cos() * 0.3, turn.cos());
+                camera.look_along(vec3(turn.sin(), turn.cos() * 0.3, turn.cos()));
                 camera.far = SHELL * 2.0;
             }
         }

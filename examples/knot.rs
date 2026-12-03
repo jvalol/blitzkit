@@ -245,7 +245,7 @@ impl Game for Knot {
         );
 
         camera.position = self.camera_position();
-        camera.target = Vec3::ZERO;
+        camera.look_at(Vec3::ZERO);
     }
 
     fn process_keyboard(&mut self, input: KeyboardInput) {

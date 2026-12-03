@@ -415,7 +415,7 @@ impl Game for Chain {
         // the ground was missing from every picture.
         let around = Quat::from_rotation_y(self.around) * Quat::from_rotation_x(-self.high);
         camera.position = around * vec3(0.0, 0.0, self.distance) + watching;
-        camera.target = watching;
+        camera.look_at(watching);
     }
 
     fn process_keyboard(&mut self, input: KeyboardInput) {
