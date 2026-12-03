@@ -1101,8 +1101,18 @@ fn bent(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     );
 }
 
-fn lit_surface(in: VertexOutput) -> Lit {
-    let normal = bent(normalize(in.normal), in.world_position, in.uv);
+// **The normal and the texel both come in rather than being read here**, per
+// spec 0124 and spec 0129. A bent normal takes screen derivatives and a
+// `textureSample` with no level picks its own mip from them, so both have to
+// be reached by every lane of a group together. Every caller of this has a
+// per-fragment branch above it: `fs_main` returns early on `in.air`. So the
+// caller does both while all its lanes are still together and hands the
+// results over.
+//
+// The derivative was the half of it that Dawn named first. Hoisting it alone
+// moved the refusal to the sample and left every browser build black, which
+// is why this takes two things and not one.
+fn lit_surface(in: VertexOutput, normal: vec3<f32>, read: vec4<f32>) -> Lit {
     let to_light = normalize(-uniforms.light_direction.xyz);
     let to_viewer = normalize(uniforms.camera_position.xyz - in.world_position);
 
@@ -1132,9 +1142,6 @@ fn lit_surface(in: VertexOutput) -> Lit {
         // draws for a shadow.
         the_world_in_the_way(in.world_position, to_light, BLOCKED_SOFT),
     );
-
-    // the instance color tints what is sampled rather than replacing it
-    let read = textureSample(surface_texture, surface_sampler, in.uv);
 
     // **And where in that alpha the surface begins, per spec 0119.** A
     // texture is often a field rather than a stencil, and what turns a field
@@ -1238,11 +1245,23 @@ fn the_air_here(in: VertexOutput) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // **Bent and sampled before the air is tested**, per spec 0129. Both take
+    // screen derivatives, and this returns early on `in.air`, which is as
+    // per-fragment as a value gets: taken after the branch, Dawn refuses the
+    // whole module and every browser build draws black.
+    //
+    // So an air fragment pays for one texture fetch it throws away. The
+    // alternative is an entry point of its own, which is what this file does
+    // for water and for glass; the air is not worth a pipeline yet.
+    let facing = bent(normalize(in.normal), in.world_position, in.uv);
+    // the instance color tints what is sampled rather than replacing it
+    let read = textureSample(surface_texture, surface_sampler, in.uv);
+
     if in.air > 0.0 {
         return the_air_here(in);
     }
 
-    let surface = lit_surface(in);
+    let surface = lit_surface(in, facing, read);
 
     return vec4<f32>(surface.shaded, surface.base.a);
 }
@@ -1317,16 +1336,19 @@ fn sun_on_a_sky(in: VertexOutput, facing: vec3<f32>) -> vec3<f32> {
 // every sky but xanadu's decks.
 @fragment
 fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
+    // **Bent and sampled before anything branches**, per spec 0124 and spec
+    // 0159: a bent normal takes screen derivatives and a `textureSample` with
+    // no level picks its mip from them, and both `sun_on_a_sky` and the air
+    // test below return early. Both sat under the air test until spec 0129,
+    // which is what the comment had always said they must not do.
+    let facing = bent(normalize(in.normal), in.world_position, in.uv);
+    let read = textureSample(surface_texture, surface_sampler, in.uv);
+
     if in.air > 0.0 {
         return the_air_here(in);
     }
-
-    let read = textureSample(surface_texture, surface_sampler, in.uv);
     let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
     let base = in.color * sampled;
-    // **Bent before anything branches**, per spec 0124: `bent` takes screen
-    // derivatives and `sun_on_a_sky` returns early. Spec 0124.
-    let facing = bent(normalize(in.normal), in.world_position, in.uv);
 
     return vec4<f32>(
         base.rgb * (uniforms.ambient.rgb + sun_on_a_sky(in, facing)),
@@ -1386,7 +1408,11 @@ const COMES_THROUGH: f32 = 2.2;
 
 @fragment
 fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
-    let surface = lit_surface(in);
+    let surface = lit_surface(
+        in,
+        bent(normalize(in.normal), in.world_position, in.uv),
+        textureSample(surface_texture, surface_sampler, in.uv),
+    );
 
     // Both faces, so the far side of a skirt reads the same as the near side.
     // A normal pointing away is a surface seen from behind rather than a
