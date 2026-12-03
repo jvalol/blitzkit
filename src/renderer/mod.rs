@@ -159,6 +159,9 @@ pub struct Renderer {
     /// Which textures have something cut out of them, by `TextureId`. Spec
     /// 0047.
     holed: Vec<bool>,
+    /// How many times the staging has been handed back, which is the one
+    /// way a test can see that it was. See [`Renderer::hand_the_staging_back`].
+    staged_back: u64,
     scene_depth_layout: wgpu::BindGroupLayout,
     scene_depth_bind_group: wgpu::BindGroup,
     /// Whether the march happens at all. A cost, and a game with nothing
@@ -1366,6 +1369,7 @@ impl Renderer {
             outline_buffer,
             prepass_pipeline,
             holed: Vec::new(),
+            staged_back: 0,
             scene_depth_layout,
             scene_depth_bind_group,
             contact_shadows: true,
@@ -1510,6 +1514,37 @@ impl Renderer {
 
     /// Uploads an image and its mip chain, and hands back the handle a game
     /// draws with.
+    /// Hands wgpu's staging back, which nothing but a submit does.
+    ///
+    /// **Because an upload only stages its bytes.** `write_texture` and
+    /// `write_buffer` copy into wgpu's staging and that staging comes back
+    /// when something is submitted and at no other time. A game's `load` is
+    /// hundreds of uploads with no frame between them, so every one of them
+    /// is held at once.
+    ///
+    /// xanadu's round world is where that stopped being survivable:
+    /// `tests::nobody_is_in_it` reached 130.53 GB on a 48 GB machine and
+    /// took it down, twice in one evening, rather than failing. Flat, the
+    /// same test passes, because a flat world stages a fraction as much.
+    ///
+    /// **This is the fault spec 0056 already fixed once**, in the other
+    /// place an upload can happen without a submit: a frame whose surface
+    /// is gone returns empty rather than keeping its staging for ever. The
+    /// upload path never got the same treatment.
+    ///
+    /// An empty submit costs nothing and pays. With it that test runs in
+    /// 9.63 seconds against 12.97 without, because staging it does not keep
+    /// is work it does not do.
+    fn hand_the_staging_back(&mut self) {
+        self.queue.submit([]);
+        self.staged_back += 1;
+    }
+
+    /// How many times the staging has been handed back.
+    pub fn staged_back(&self) -> u64 {
+        self.staged_back
+    }
+
     pub fn add_texture(&mut self, data: &TextureData) -> TextureId {
         // whether anything drawn with this belongs in the passes that write
         // depth without a texture bound. See spec 0047.
@@ -1581,6 +1616,8 @@ impl Renderer {
 
         self.textures.push(bind_group);
         self.images.push(texture);
+        self.hand_the_staging_back();
+
         TextureId(self.textures.len() - 1)
     }
 
@@ -2352,6 +2389,7 @@ impl Renderer {
         );
 
         self.trace_stale |= moved;
+        self.hand_the_staging_back();
     }
 
     /// Every pair of drawn faces in this frame that share a plane and are both
@@ -6984,6 +7022,45 @@ mod tests {
     /// **A buffer a mesh is a buffer a shader cannot index.** That is the
     /// whole reason spec 0098's tracer reads boxes instead of the meshes it
     /// is standing in front of, and the pool is what takes the reason away.
+    /// Spec 0127: every upload hands wgpu's staging back, because nothing
+    /// else does and a `load` is hundreds of uploads with no frame between
+    /// them.
+    ///
+    /// **A count and not a measurement.** What goes wrong is memory, and
+    /// memory is the one thing a test here cannot read portably: the fault
+    /// showed as 130.53 GB on somebody's desk, not as a number any assertion
+    /// could reach. So the renderer counts the times it handed the staging
+    /// back and this asks that an upload is one of them. Take either call
+    /// out and this fails; that is the whole of what it is for.
+    #[test]
+    fn every_upload_hands_the_staging_back() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(16, 16)) else {
+            return;
+        };
+
+        let before = renderer.staged_back();
+
+        renderer.add_texture(&crate::texture::TextureData::from_pixels(
+            1,
+            1,
+            vec![255, 255, 255, 255],
+        ));
+
+        let after_a_texture = renderer.staged_back();
+
+        assert!(
+            after_a_texture > before,
+            "a texture staged its bytes and kept them"
+        );
+
+        renderer.add_mesh(&crate::mesh::MeshData::plane());
+
+        assert!(
+            renderer.staged_back() > after_a_texture,
+            "a mesh staged its bytes and kept them"
+        );
+    }
+
     /// What this holds is the claim the passes rely on: a mesh is a range,
     /// and ranges do not move under each other.
     #[test]
