@@ -7,7 +7,7 @@ weight: 5
 
 Examples live in the engine to demonstrate improvements as they land.
 
-[COPY - Jake] The arcade and its ride round the world are on [their own page]({{< relref "docs/xanadu" >}}), and the games are on [theirs]({{< relref "docs/games" >}}).
+The arcade and its ride round the world are on [their own page]({{< relref "docs/xanadu" >}}), and the games are on [theirs]({{< relref "docs/games" >}}).
 
 ## cubes
 
