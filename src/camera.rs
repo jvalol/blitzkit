@@ -293,8 +293,39 @@ impl Camera {
         self.look_along(point - self.position);
     }
 
+    /// What the renderer draws with: depth reversed, per spec 0117.
+    ///
+    /// **Built reversed where it can be, and reversed afterwards where it
+    /// cannot.** [`reversed_depth`] says the two are the same matrix with no
+    /// mirror in play. They are, in real arithmetic. In f32 they are not,
+    /// and the product is the one that loses.
+    ///
+    /// The forward projection carries `far / (far - near)`, which is one
+    /// plus `near / (far - near)`. Reversing subtracts one from it, so what
+    /// the far plane is made of is whatever survived storing a number a
+    /// hair over one in a float that steps by `2^-23` there. Past a ratio of
+    /// about eight million the hair is finer than the step: it rounds to
+    /// nought and there is no far plane, or it rounds up to a whole step and
+    /// the far plane lands at `near * 2^23` whatever `far` says.
+    ///
+    /// xanadu's round world asks for a near of 0.1 and a far of 1,687,430,
+    /// so the second one happened: the real far plane stood at 838,861 and
+    /// the sky, hung at 876,814, had a cap of itself clipped off around the
+    /// way the camera was pointing. What showed through was the colour the
+    /// frame is cleared to. Jake, flying: *there's something black on the
+    /// horizon*, and then, with the horizon fixed: *the black thing is
+    /// still there*.
+    ///
+    /// Built reversed, the same two entries are `near / (far - near)` and
+    /// `near * far / (far - near)`, which are small numbers a float has the
+    /// exponent for. Nothing cancels and the far plane is where it is asked
+    /// for.
     pub fn projection(&self) -> Mat4 {
-        reversed_depth() * self.forward_depth_projection()
+        if self.clip.is_some() {
+            return reversed_depth() * self.forward_depth_projection();
+        }
+
+        glam::camera::rh::proj::directx::perspective(self.fov_y, self.aspect(), self.far, self.near)
     }
 
     /// The same projection with depth the way round it used to be: nought at
@@ -656,6 +687,43 @@ mod tests {
             near.z / near.w
         );
         assert!((far.z / far.w).abs() < 1e-5, "far was {}", far.z / far.w);
+    }
+
+    /// And that a far plane a million times the near one is still the far
+    /// plane, which is what `Camera::projection` is built reversed for.
+    ///
+    /// The numbers are xanadu's own on a world 213 km in radius. Under the
+    /// fault everything past 838,861 was clipped away, the sky among it.
+    #[test]
+    fn a_far_plane_far_past_the_near_one_is_still_where_it_was_asked_for() {
+        let mut camera = Camera::new();
+        camera.set_viewport(1200.0, 948.0);
+        camera.near = 0.1;
+        camera.far = 1_687_430.4;
+
+        let depth = |z: f32| {
+            let at = camera.projection() * glam::vec4(0.0, 0.0, -z, 1.0);
+
+            at.z / at.w
+        };
+
+        // where xanadu hangs its sky, which is the thing that went missing
+        assert!(depth(876_814.0) > 0.0, "the sky was clipped");
+
+        for share in [0.001f32, 0.5, 0.9, 0.999] {
+            let at = depth(camera.far * share);
+
+            assert!(
+                at > 0.0 && at < 1.0,
+                "{} of the way out landed at depth {at}",
+                share
+            );
+        }
+
+        assert!(
+            depth(camera.far * 1.001) < 0.0,
+            "past the far plane was still drawn"
+        );
     }
 
     /// And that the reversal is the whole of the difference, so nothing else
@@ -1234,16 +1302,30 @@ mod tests {
         let camera = at_the_glass();
 
         assert!(!camera.clips());
-        assert_eq!(
+
+        // **Near enough and not the same bits**, since `Camera::projection`
+        // builds this one reversed rather than reversing it. The two are one
+        // matrix in real arithmetic and differ in the last place or two of
+        // the depth row, where the one built reversed is the nearer of the
+        // two to the real answer.
+        let was = reversed_depth()
+            * glam::camera::rh::proj::directx::perspective(
+                camera.fov_y,
+                camera.aspect(),
+                camera.near,
+                camera.far,
+            );
+
+        assert!(
+            camera
+                .projection()
+                .to_cols_array()
+                .iter()
+                .zip(was.to_cols_array())
+                .all(|(now, was)| (now - was).abs() <= 1e-6 * was.abs().max(1.0)),
+            "a camera with no plane does not have the projection it had: {:?} against {:?}",
             camera.projection(),
-            reversed_depth()
-                * glam::camera::rh::proj::directx::perspective(
-                    camera.fov_y,
-                    camera.aspect(),
-                    camera.near,
-                    camera.far
-                ),
-            "a camera with no plane does not have the projection it had"
+            was
         );
 
         // and a normal of nothing is not a plane
