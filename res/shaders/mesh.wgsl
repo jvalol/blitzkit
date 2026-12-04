@@ -134,6 +134,11 @@ struct Standing {
 // all but a handful bind the flat pixel that means no bend at all.
 @group(1) @binding(2) var bump_texture: texture_2d<f32>;
 
+// And the mask that cuts a surface, per spec 0132, read by direction rather
+// than by `uv`. `TextureId::FLAT` is bound where nothing asked for one, and
+// it is opaque, so the cut falls back to the surface's own alpha.
+@group(1) @binding(3) var mask_texture: texture_2d<f32>;
+
 // What the light can see, per spec 0015.
 @group(2) @binding(0) var shadow_map: texture_depth_2d;
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
@@ -385,6 +390,18 @@ struct VertexOutput {
     @location(9) air: f32,
     /// How much of the sun's own angle this sky takes. Spec 0123.
     @location(10) sun: f32,
+    /// Where this fragment is on the model itself, before anything stood it
+    /// anywhere. Spec 0132 reads a mask wrapped round the model's middle,
+    /// and the middle in model space is the origin, so this is the direction
+    /// the mask is asked about.
+    ///
+    /// **The position and not the uv it comes to.** Wrapping is an `atan2`
+    /// and `atan2` jumps by a whole turn where the seam is; interpolated as
+    /// a uv that jump is smeared across the triangles either side of it,
+    /// which is a stripe of the whole picture squeezed into one column.
+    /// Carried as a position and answered per fragment there is no seam to
+    /// smear.
+    @location(11) model_position: vec3<f32>,
     /// The same clip position again, as a varying, for spec 0092.
     ///
     /// `@builtin(position)` arrives at a fragment already divided through and
@@ -428,6 +445,7 @@ fn vs_main(
     out.normal = normalize(normal_matrix * normal);
     out.uv = uv;
     out.world_position = world.xyz;
+    out.model_position = position;
     out.shininess = shininess;
     out.specular = specular;
     out.glow = glow;
@@ -886,6 +904,43 @@ fn cut_alpha(sampled: f32, at: f32, over: f32) -> f32 {
     return saturate((sampled - at) / max(over, 1e-6));
 }
 
+// Half a turn and a whole one, which nothing else in this file had wanted.
+const PI: f32 = 3.14159265;
+const TAU: f32 = 6.28318531;
+
+// Where a picture wrapped round the model's own middle is read, for a point
+// in model space. Spec 0132.
+//
+// The inverse of `MeshData::sphere`'s own uv, which lays longitude down as
+// `1 - u` so that a picture reads the right way round from outside. One
+// account of which way round it is: xanadu's `world::maps_at` is the same
+// mapping forwards, and a map built the other way is a world mirrored.
+fn wrapped_at(at: vec3<f32>) -> vec2<f32> {
+    let way = normalize(at);
+    let down = acos(clamp(way.y, -1.0, 1.0));
+    let round = atan2(way.z, way.x);
+
+    return vec2<f32>(fract(1.0 - round / TAU), down / PI);
+}
+
+// What the mask says about a fragment, per spec 0132: one where nothing
+// asked for a mask, since `TextureId::FLAT` is opaque.
+//
+// **At level nought, and not because of the derivatives.** A mip of a
+// cut-out is an average of a field, and an average of a field sits near the
+// threshold, so a coast three levels down dissolves into a band of
+// half-land. That it also needs no derivatives, and so may be read after a
+// branch where spec 0129 forbids the implicit kind, is the second reason
+// rather than the first.
+fn masked(in: VertexOutput) -> f32 {
+    return textureSampleLevel(
+        mask_texture,
+        surface_sampler,
+        wrapped_at(in.model_position),
+        0.0
+    ).a;
+}
+
 // How many steps the ball of air is cut into along a ray. Spec 0122.
 //
 // Sixteen. A density that falls as a power of the height left has no closed
@@ -1016,7 +1071,10 @@ fn fs_cutout(in: VertexOutput) {
     // two halves of a cut-out cannot say different things
     //
     let read = textureSample(surface_texture, surface_sampler, in.uv);
-    let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
+    let sampled = vec4<f32>(
+        read.rgb,
+        cut_alpha(min(read.a, masked(in)), in.cut.x, in.cut.y)
+    );
 
     if sampled.a < CUTOUT {
         discard;
@@ -1153,7 +1211,15 @@ fn lit_surface(in: VertexOutput, normal: vec3<f32>, read: vec4<f32>) -> Lit {
     // sample and no more and the instance's own alpha still means a share of
     // whatever survives. Nought over one is the alpha exactly as sampled,
     // which is every surface this engine drew before the term arrived.
-    let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
+    // **The lower of its own alpha and the mask's**, per spec 0132. A
+    // surface cut by a picture laid over the whole of it keeps the holes its
+    // own picture has, and a draw that asked for no mask reads the flat one,
+    // which is opaque, so this line is `read.a` for everything that came
+    // before the mask existed.
+    let sampled = vec4<f32>(
+        read.rgb,
+        cut_alpha(min(read.a, masked(in)), in.cut.x, in.cut.y)
+    );
 
     // and a texel the texture says is not there is not drawn, per spec 0047.
     // Before anything is lit, so what is dropped costs the sample and no
@@ -1337,7 +1403,7 @@ fn sun_on_a_sky(in: VertexOutput, facing: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
     // **Bent and sampled before anything branches**, per spec 0124 and spec
-    // 0159: a bent normal takes screen derivatives and a `textureSample` with
+    // 0129: a bent normal takes screen derivatives and a `textureSample` with
     // no level picks its mip from them, and both `sun_on_a_sky` and the air
     // test below return early. Both sat under the air test until spec 0129,
     // which is what the comment had always said they must not do.

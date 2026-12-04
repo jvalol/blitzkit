@@ -246,10 +246,11 @@ pub struct Renderer {
     /// picture that changed had to become a second texture that nothing
     /// ever freed.
     images: Vec<wgpu::Texture>,
-    /// One bind group per pair of them, built the first frame that asks and
-    /// kept: in practice a scene has one or two bumped surfaces, and a map
-    /// of pairs is what stops a draw call rebuilding a bind group.
-    bumped: std::collections::HashMap<(usize, usize), wgpu::BindGroup>,
+    /// One bind group per set of them, built the first frame that asks and
+    /// kept: in practice a scene has one or two surfaces wearing a bump or
+    /// a mask, and a map of sets is what stops a draw call rebuilding a
+    /// bind group. The texture, its bump, its mask, per spec 0132.
+    bumped: std::collections::HashMap<(usize, usize, usize), wgpu::BindGroup>,
     /// The flat bump every other draw binds, made before the first upload
     /// because a bind group cannot wait for `TextureId::FLAT` to exist.
     ///
@@ -885,6 +886,20 @@ impl Renderer {
                         },
                         count: None,
                     },
+                    // and the mask that cuts it, per spec 0132, bound for
+                    // every draw for the reason above it. The flat one is
+                    // opaque, so a draw that asked for no mask is cut by its
+                    // own alpha exactly as it was before this existed.
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             });
         // **After the texture layout and not before it**, because an
@@ -1439,8 +1454,8 @@ impl Renderer {
         renderer
     }
 
-    /// Makes sure the bind group for a surface and a bump map exists, per
-    /// spec 0110.
+    /// Makes sure the bind group for a surface, its bump map and its mask
+    /// exists, per spec 0110 and spec 0132.
     ///
     /// **Built before the pass and never inside it.** A render pass holds
     /// this renderer immutably, so a draw that wanted a bind group it had
@@ -1452,17 +1467,19 @@ impl Renderer {
     /// own group: one bind group per texture is what `add_texture` leaves,
     /// and asking for a second bump on the same texture is what makes a
     /// second group. In practice a scene has one or two bumped surfaces.
-    fn want_surface(&mut self, texture: TextureId, bump: TextureId) {
-        if bump == TextureId::FLAT
+    fn want_surface(&mut self, texture: TextureId, bump: TextureId, mask: TextureId) {
+        if (bump == TextureId::FLAT && mask == TextureId::FLAT)
             || texture.0 >= self.images.len()
             || bump.0 >= self.images.len()
+            || mask.0 >= self.images.len()
             // **A target neither is a bump map nor wears one.** Its texture
             // is made for a pass to draw into and carries only the view
             // formats that needs, so asking it for a view as data is a
             // validation error rather than a wrong picture.
             || self.targets.contains_key(&texture.0)
             || self.targets.contains_key(&bump.0)
-            || self.bumped.contains_key(&(texture.0, bump.0))
+            || self.targets.contains_key(&mask.0)
+            || self.bumped.contains_key(&(texture.0, bump.0, mask.0))
         {
             return;
         }
@@ -1482,6 +1499,10 @@ impl Renderer {
             format: Some(crate::texture::DATA),
             ..Default::default()
         });
+        // and the mask as the picture it is, per spec 0132. Only its alpha
+        // is read, which sRGB does not touch, so there is nothing here to
+        // undo the way the bump above has.
+        let over = self.images[mask.0].create_view(&Default::default());
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Bumped Texture Bind Group"),
             layout: &self.texture_bind_group_layout,
@@ -1498,17 +1519,27 @@ impl Renderer {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&data),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&over),
+                },
             ],
         });
 
-        self.bumped.insert((texture.0, bump.0), group);
+        self.bumped.insert((texture.0, bump.0, mask.0), group);
     }
 
-    /// And the one to bind for that pair: the pair's own if it was asked
-    /// for, and the texture's own, which carries the flat bump, if not.
-    fn surface_group(&self, texture: TextureId, bump: TextureId) -> &wgpu::BindGroup {
+    /// And the one to bind for that set: the set's own if it was asked
+    /// for, and the texture's own, which carries the flat bump and the flat
+    /// mask, if not.
+    fn surface_group(
+        &self,
+        texture: TextureId,
+        bump: TextureId,
+        mask: TextureId,
+    ) -> &wgpu::BindGroup {
         self.bumped
-            .get(&(texture.0, bump.0))
+            .get(&(texture.0, bump.0, mask.0))
             .unwrap_or(&self.textures[texture.0])
     }
 
@@ -1606,9 +1637,15 @@ impl Renderer {
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
                 // and no bumps, which is what all but a handful of surfaces
-                // want. `surface_group` builds the pair when one asks.
+                // want. `surface_group` builds the set when one asks.
                 wgpu::BindGroupEntry {
                     binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.flat_view),
+                },
+                // nor a mask, which is flat for the same reason: opaque, so
+                // the cut reads the texture's own alpha. Spec 0132.
+                wgpu::BindGroupEntry {
+                    binding: 3,
                     resource: wgpu::BindingResource::TextureView(&self.flat_view),
                 },
             ],
@@ -1683,6 +1720,11 @@ impl Renderer {
                 // texture a game draws with, and the layout is one layout.
                 wgpu::BindGroupEntry {
                     binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.flat_view),
+                },
+                // and the flat mask with it, for the same reason.
+                wgpu::BindGroupEntry {
+                    binding: 3,
                     resource: wgpu::BindingResource::TextureView(&self.flat_view),
                 },
             ],
@@ -2410,7 +2452,7 @@ impl Renderer {
 
         let mut shaped = 0;
 
-        for (mesh, _, _, instances) in scene.batches(false) {
+        for (mesh, _, _, _, instances) in scene.batches(false) {
             let Some(gpu) = self.meshes.get(mesh.0) else {
                 continue;
             };
@@ -3498,7 +3540,11 @@ impl Renderer {
                     {
                         continue;
                     }
-                    prepass.set_bind_group(1, self.surface_group(*texture_id, batch.bump), &[]);
+                    prepass.set_bind_group(
+                        1,
+                        self.surface_group(*texture_id, batch.bump, batch.mask),
+                        &[],
+                    );
                     as_it_stands(
                         &mut prepass,
                         batch,
@@ -3692,7 +3738,7 @@ impl Renderer {
                             }
                             mesh_pass.set_bind_group(
                                 1,
-                                self.surface_group(*texture_id, batch.bump),
+                                self.surface_group(*texture_id, batch.bump, batch.mask),
                                 &[],
                             );
                             mesh_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
@@ -3934,7 +3980,7 @@ impl Renderer {
                 for run in geometry.runs() {
                     render_pass.set_bind_group(
                         1,
-                        self.surface_group(run.texture, TextureId::FLAT),
+                        self.surface_group(run.texture, TextureId::FLAT, TextureId::FLAT),
                         &[],
                     );
 
@@ -4285,7 +4331,7 @@ impl Renderer {
         let batches = scene.batches(matches!(frame, Frame::Target(_)));
         let mut pushed: Vec<culling::Pushed> = Vec::with_capacity(batches.len());
 
-        for (mesh, texture, bump, instances) in batches {
+        for (mesh, texture, bump, mask, instances) in batches {
             if mesh.0 >= self.meshes.len() {
                 log::warn!("a scene asked for mesh {:?}, which was never added", mesh);
                 continue;
@@ -4298,11 +4344,12 @@ impl Renderer {
                 continue;
             }
 
-            self.want_surface(texture, bump);
+            self.want_surface(texture, bump, mask);
             pushed.push(culling::Pushed {
                 mesh,
                 texture,
                 bump,
+                mask,
                 bounds: self.meshes[mesh.0].bounds,
                 instances,
                 quarters: None,
@@ -4367,6 +4414,7 @@ impl Renderer {
                     mesh: behind.mesh,
                     texture: behind.texture,
                     bump: TextureId::FLAT,
+                    mask: TextureId::FLAT,
                     bounds: *bounds,
                     instances: held,
                     quarters: None,
@@ -4726,7 +4774,7 @@ impl Renderer {
             boxes.push(round);
         };
 
-        for (mesh, _, _, instances) in scene.batches(true) {
+        for (mesh, _, _, _, instances) in scene.batches(true) {
             for instance in instances {
                 take(mesh, instance, glam::Vec3::ZERO);
             }

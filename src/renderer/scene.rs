@@ -33,14 +33,15 @@ impl TextureId {
     pub const FLAT: TextureId = TextureId(1);
 }
 
-/// What a draw call is keyed by: a mesh, the texture on it and the bump map
-/// that bends its normals.
+/// What a draw call is keyed by: a mesh, the texture on it, the bump map
+/// that bends its normals and the mask that cuts it.
 ///
 /// **The bump is part of the key and not part of the instance**, per spec
 /// 0110, for the reason every other texture is: it is bound once for a batch
 /// and not per copy. Two draws of one mesh with different bump maps are two
-/// batches, which is one more draw call and no wrong pixels.
-pub(crate) type Keyed = (MeshId, TextureId, TextureId);
+/// batches, which is one more draw call and no wrong pixels. The mask is
+/// there for the same reason, per spec 0132.
+pub(crate) type Keyed = (MeshId, TextureId, TextureId, TextureId);
 
 /// One copy of a mesh: where it is, and what color it is drawn in.
 #[repr(C)]
@@ -411,6 +412,9 @@ pub(crate) struct Batch {
     /// The bump map on it, per spec 0110. `TextureId::FLAT` for everything
     /// that does not ask for one, which is almost everything.
     pub(crate) bump: TextureId,
+    /// The mask that cuts it, per spec 0132, and `TextureId::FLAT` for
+    /// everything that does not ask for one.
+    pub(crate) mask: TextureId,
     pub(crate) first: u32,
     pub(crate) count: u32,
     /// Which of the two instance buffers this run lies in. Spec 0063: a
@@ -897,7 +901,7 @@ impl Scene {
         // flag is still "is this more than nothing".
         instance.air = 1.0 + air.floor.clamp(0.0, 1.0);
 
-        into.entry((mesh, texture, TextureId::FLAT))
+        into.entry((mesh, texture, TextureId::FLAT, TextureId::FLAT))
             .or_default()
             .push(instance);
 
@@ -984,7 +988,7 @@ impl Scene {
         let mut instance = Instance::new(transform, color, shininess);
         instance.specular = specular;
 
-        into.entry((mesh, texture, TextureId::FLAT))
+        into.entry((mesh, texture, TextureId::FLAT, TextureId::FLAT))
             .or_default()
             .push(instance);
     }
@@ -1022,7 +1026,58 @@ impl Scene {
         let mut instance = Instance::new(transform, color, shininess);
         instance.cut = cut;
 
-        into.entry((mesh, texture, TextureId::FLAT))
+        into.entry((mesh, texture, TextureId::FLAT, TextureId::FLAT))
+            .or_default()
+            .push(instance);
+    }
+
+    /// Draws `mesh` wearing `texture`, cut by `mask` wrapped round the
+    /// model's own middle. Spec 0132.
+    ///
+    /// The cut is [`push_cut`]'s, over the mask's alpha rather than the
+    /// texture's: `saturate((sampled - cut.at) / cut.over)`, and the lower
+    /// of the two wins, so a texture with holes of its own keeps them.
+    ///
+    /// **Where the mask is read is the whole of what this adds.** A ball
+    /// wearing a tiled picture has no coordinates left for a second one:
+    /// `uv` has been multiplied up into tiles, and the number of tiles is
+    /// per ring. So the mask is read by direction instead, as the inverse of
+    /// [`MeshData::sphere`]'s own uv, which is a question any point in model
+    /// space can answer and a seam cannot spoil.
+    ///
+    /// **Read at level nought**, which is deliberate twice over. A mip of a
+    /// cut-out is an average of a field and an average sits near the
+    /// threshold, so a coast three levels down dissolves into a band of
+    /// half-land; and an explicit level needs no screen derivatives, which
+    /// is what lets this sit under a branch at all, per spec 0129.
+    ///
+    /// A model whose middle is not where it is wrapped from gets a picture
+    /// smeared along its own axis. Nothing stops that: this is a ball's
+    /// question and the ball is the thing that asks it.
+    ///
+    /// [`push_cut`]: Scene::push_cut
+    /// [`MeshData::sphere`]: crate::mesh::MeshData::sphere
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_cut_wrapped(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        mask: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        shininess: f32,
+        cut: Cut,
+    ) {
+        let into = if self.into_reflections {
+            &mut self.reflected
+        } else {
+            &mut self.instances
+        };
+
+        let mut instance = Instance::new(transform, color, shininess);
+        instance.cut = cut;
+
+        into.entry((mesh, texture, TextureId::FLAT, mask))
             .or_default()
             .push(instance);
     }
@@ -1072,7 +1127,7 @@ impl Scene {
         instance.cut = cut;
         instance.sun = sun.clamp(0.0, 1.0);
 
-        into.entry((mesh, texture, bump))
+        into.entry((mesh, texture, bump, TextureId::FLAT))
             .or_default()
             .push(instance);
     }
@@ -1107,7 +1162,7 @@ impl Scene {
             &mut self.instances
         };
 
-        into.entry((mesh, texture, bump))
+        into.entry((mesh, texture, bump, TextureId::FLAT))
             .or_default()
             .push(Instance::new(transform, color, shininess));
     }
@@ -1172,7 +1227,7 @@ impl Scene {
         let mut instance = Instance::new(transform, color, shininess);
         instance.glow = glow;
 
-        into.entry((mesh, texture, TextureId::FLAT))
+        into.entry((mesh, texture, TextureId::FLAT, TextureId::FLAT))
             .or_default()
             .push(instance);
     }
@@ -1423,6 +1478,7 @@ impl Scene {
             mesh,
             texture,
             bump: TextureId::FLAT,
+            mask: TextureId::FLAT,
             round,
             quarters: quarters_of(&instances),
             instances,
@@ -1489,7 +1545,7 @@ impl Scene {
                     let instances = instances.clone();
 
                     self.instances
-                        .entry((*mesh, *texture, TextureId::FLAT))
+                        .entry((*mesh, *texture, TextureId::FLAT, TextureId::FLAT))
                         .or_default()
                         .extend_from_slice(&instances);
                 }
@@ -1509,7 +1565,7 @@ impl Scene {
 
         let as_ = if building.len() < WORTH_A_DRAW {
             self.instances
-                .entry((mesh, texture, TextureId::FLAT))
+                .entry((mesh, texture, TextureId::FLAT, TextureId::FLAT))
                 .or_default()
                 .extend_from_slice(&building);
 
@@ -1671,23 +1727,23 @@ impl Scene {
     pub(crate) fn batches(
         &self,
         reflections: bool,
-    ) -> Vec<(MeshId, TextureId, TextureId, &[Instance])> {
+    ) -> Vec<(MeshId, TextureId, TextureId, TextureId, &[Instance])> {
         let also = if reflections {
             Some(self.reflected.iter())
         } else {
             None
         };
 
-        let mut batches: Vec<(MeshId, TextureId, TextureId, &[Instance])> = self
+        let mut batches: Vec<(MeshId, TextureId, TextureId, TextureId, &[Instance])> = self
             .instances
             .iter()
             .chain(also.into_iter().flatten())
             .filter(|(_, instances)| !instances.is_empty())
-            .map(|((mesh, texture, bump), instances)| {
-                (*mesh, *texture, *bump, instances.as_slice())
+            .map(|((mesh, texture, bump, mask), instances)| {
+                (*mesh, *texture, *bump, *mask, instances.as_slice())
             })
             .collect();
-        batches.sort_by_key(|(mesh, texture, bump, _)| (*mesh, *texture, *bump));
+        batches.sort_by_key(|(mesh, texture, bump, mask, _)| (*mesh, *texture, *bump, *mask));
         batches
     }
 
@@ -1950,6 +2006,10 @@ pub(crate) struct Keeping {
     /// take one, so this is always `TextureId::FLAT` until something needs
     /// otherwise.
     pub(crate) bump: TextureId,
+    /// And its mask, which a kept run does not carry its own of either, for
+    /// the reason above: `TextureId::FLAT`, per spec 0132, which is opaque
+    /// and cuts nothing.
+    pub(crate) mask: TextureId,
     pub(crate) instances: Vec<Instance>,
     pub(crate) round: Round,
     /// Where each kind of instance lies inside the run, when each kind lies
@@ -2627,7 +2687,7 @@ mod tests {
         let batches = scene.batches(false);
 
         assert_eq!(batches.len(), 1, "three small runs were not one batch");
-        assert_eq!(batches[0].3.len(), 12);
+        assert_eq!(batches[0].4.len(), 12);
     }
 
     /// Spec 0064: and it is pushed again every frame, without being built
@@ -2649,7 +2709,7 @@ mod tests {
             });
 
             assert_eq!(
-                scene.batches(false).first().map(|batch| batch.3.len()),
+                scene.batches(false).first().map(|batch| batch.4.len()),
                 Some(4),
                 "a small run stopped being drawn"
             );
@@ -2884,8 +2944,87 @@ mod tests {
         // one draw per mesh, not one per thing drawn
         assert_eq!(batches.len(), 2);
         assert_eq!(batches[0].0, cube);
-        assert_eq!(batches[0].3.len(), 2);
-        assert_eq!(batches[1].3.len(), 1);
+        assert_eq!(batches[0].4.len(), 2);
+        assert_eq!(batches[1].4.len(), 1);
+    }
+
+    /// Spec 0132: the mask is bound for a batch, so it keys one.
+    #[test]
+    fn one_mesh_under_two_masks_is_two_batches() {
+        let ball = MeshId(0);
+        let grass = TextureId(2);
+        let coast = TextureId(3);
+        let ice = TextureId(4);
+        let whole = Cut { at: 0.5, over: 0.1 };
+        let mut scene = Scene::new();
+
+        scene.push_cut_wrapped(
+            ball,
+            grass,
+            coast,
+            &Transform::new(),
+            glam::Vec4::ONE,
+            0.0,
+            whole,
+        );
+        scene.push_cut_wrapped(
+            ball,
+            grass,
+            coast,
+            &Transform::at(Vec3::X),
+            glam::Vec4::ONE,
+            0.0,
+            whole,
+        );
+
+        // the control: one mask, one batch, however many copies
+        assert_eq!(scene.batches(false).len(), 1, "one mask drew twice");
+        assert_eq!(scene.batches(false)[0].4.len(), 2);
+
+        scene.push_cut_wrapped(
+            ball,
+            grass,
+            ice,
+            &Transform::new(),
+            glam::Vec4::ONE,
+            0.0,
+            whole,
+        );
+
+        assert_eq!(
+            scene.batches(false).len(),
+            2,
+            "two masks on one mesh and one texture came back as one batch, so \
+             whichever was bound drew both"
+        );
+    }
+
+    /// Spec 0132: and everything that asked for no mask reads the flat one,
+    /// which is opaque and cuts nothing.
+    #[test]
+    fn a_push_that_says_nothing_about_a_mask_is_keyed_flat() {
+        let cube = MeshId(0);
+        let bricks = TextureId(2);
+        let mut scene = Scene::new();
+
+        scene.push(cube, &Transform::new());
+        scene.push_textured(cube, bricks, &Transform::new(), glam::Vec4::ONE, 0.0);
+        scene.push_cut(
+            cube,
+            bricks,
+            &Transform::new(),
+            glam::Vec4::ONE,
+            0.0,
+            Cut { at: 0.5, over: 0.1 },
+        );
+
+        for (_, _, _, mask, _) in scene.batches(false) {
+            assert_eq!(
+                mask,
+                TextureId::FLAT,
+                "a push that asked for no mask was keyed to one"
+            );
+        }
     }
 
     #[test]
@@ -2994,7 +3133,7 @@ mod tests {
         );
         scene.push_glowing(MeshId(5), &put, Vec4::ONE, 8.0, 1.0);
 
-        for (&(mesh, _, _), run) in &scene.instances {
+        for (&(mesh, _, _, _), run) in &scene.instances {
             for one in run {
                 assert_eq!(
                     one.sun,
@@ -3213,7 +3352,7 @@ mod tests {
 
         assert_eq!(scene.ball_of_air(), None, "a scene nobody asked has air");
 
-        for ((mesh, _, _), run) in scene.instances.iter() {
+        for ((mesh, _, _, _), run) in scene.instances.iter() {
             for instance in run {
                 assert_eq!(
                     instance.air,
@@ -3943,18 +4082,20 @@ mod tests {
         let on_screen = scene.batches(false);
         let in_glass = scene.batches(true);
 
-        let count = |batches: &[(MeshId, TextureId, TextureId, &[Instance])]| -> usize {
-            batches.iter().map(|(_, _, _, held)| held.len()).sum()
+        let count = |batches: &[(MeshId, TextureId, TextureId, TextureId, &[Instance])]| -> usize {
+            batches.iter().map(|(_, _, _, _, held)| held.len()).sum()
         };
 
         assert_eq!(count(&on_screen), 2, "the bracket leaked onto the screen");
         assert_eq!(count(&in_glass), 4, "the bracket is missing from the glass");
         assert!(
-            !on_screen.iter().any(|(mesh, _, _, _)| *mesh == MeshId(1)),
+            !on_screen
+                .iter()
+                .any(|(mesh, _, _, _, _)| *mesh == MeshId(1)),
             "mesh 1 is on the screen and should only be in reflections"
         );
         assert!(
-            in_glass.iter().any(|(mesh, _, _, _)| *mesh == MeshId(1)),
+            in_glass.iter().any(|(mesh, _, _, _, _)| *mesh == MeshId(1)),
             "mesh 1 is not in the reflection it was pushed for"
         );
     }
@@ -4055,7 +4196,7 @@ mod tests {
         assert_eq!(
             batches
                 .iter()
-                .map(|(_, _, _, held)| held.len())
+                .map(|(_, _, _, _, held)| held.len())
                 .sum::<usize>(),
             3,
             "and all three copies should still be drawn"
