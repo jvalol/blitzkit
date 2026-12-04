@@ -387,7 +387,10 @@ fn asked_to_play() -> Option<std::path::PathBuf> {
 /// already answers, and a game asking the flags itself is that answer
 /// written twice.
 ///
-/// Nothing on wasm, where there is no command line and nowhere to write.
+/// **False on wasm whatever the page says.** The address can say the other
+/// options, per [`said_on_the_page`], and this one it cannot: a browser has
+/// nowhere to put a frame, so a link that asked for one would be a link that
+/// lied.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn writing_frames() -> bool {
     frames_asked_for(std::env::args()).is_some()
@@ -406,15 +409,47 @@ pub fn writing_frames() -> bool {
 /// the arcade ended up with half its options as flags and half as variables
 /// with nothing deciding which was which. One parser is one convention.
 ///
-/// Nothing on wasm, where there is no command line to read.
+/// On wasm it reads the page instead, per [`said_on_the_page`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn one_argument(name: &str) -> Option<String> {
     one_of(std::env::args(), name)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn one_argument(_name: &str) -> Option<String> {
-    None
+pub fn one_argument(name: &str) -> Option<String> {
+    one_of(said_on_the_page().into_iter(), name)
+}
+
+/// **What was said, where a page is what said it.** Spec 0131.
+///
+/// A browser has no command line, so both questions above answered nothing
+/// at all and a reader could only ever start the build's own opening state.
+/// The orbit is this same arcade with `--orbit` said to it, and there was no
+/// way to say it: the site showed a clip of the ride and no way to take hold
+/// of it.
+///
+/// **It is said in the address**, because the address is the link. The
+/// launcher already puts `?play=xanadu` there for somebody to send on, and
+/// `&with=--orbit` rides in the same link rather than in a global that
+/// nothing can share. The value is read as a command line and split on
+/// spaces, so `with=--orbit --day 20` is three words the way a shell would
+/// have given them.
+///
+/// **A link cannot reach the disc.** [`writing_frames`] is false on wasm
+/// whatever the address says, and a browser has nowhere to put a frame, so
+/// the worst a crafted link does is start the game somewhere else.
+///
+/// Nothing tests this. The split below is std's and the rest is one read of
+/// `location.search`, which no native test can perform; it was checked by
+/// loading the page.
+#[cfg(target_arch = "wasm32")]
+fn said_on_the_page() -> Vec<String> {
+    web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .and_then(|search| web_sys::UrlSearchParams::new_with_str(&search).ok())
+        .and_then(|asked| asked.get("with"))
+        .map(|with| with.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// The reading itself, over whatever was said rather than over the real
@@ -803,8 +838,8 @@ pub fn asked_for(name: &str) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn asked_for(_name: &str) -> bool {
-    false
+pub fn asked_for(name: &str) -> bool {
+    said_on_the_page().iter().any(|arg| arg == name)
 }
 
 /// A key going down or coming up, at a time.

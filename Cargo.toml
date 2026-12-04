@@ -85,7 +85,7 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
 console_log = "1"
-web-sys = { version = "0.3", features = ["Document", "Window", "Element", "HtmlCanvasElement"] }
+web-sys = { version = "0.3", features = ["Document", "Window", "Element", "HtmlCanvasElement", "Location", "UrlSearchParams"] }
 # Both of these are in the tree already, through other crates, and both refuse
 # to build for a browser until they are told which source of randomness to use.
 getrandom = { version = "0.4", features = ["wasm_js"] }
