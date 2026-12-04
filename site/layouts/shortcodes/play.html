@@ -12,8 +12,16 @@
   not a thing that can be stopped once it is going. Reloading is honest, it
   costs a fifth of a second, and it leaves a link: ?play=ripple is an example
   somebody can send to somebody.
+
+  `build` is the file to load when it is not the figure's own name, and
+  `with` is what to say to it, per the engine's spec 0131. The orbit is both:
+  it is xanadu's build with `--orbit` said to it, so the page can offer a ride
+  on the ring without a second nine megabytes of the same building.
 */ -}}
-<figure class="example" data-example="{{ .Get "name" }}">
+{{- $name := .Get "name" -}}
+{{- $build := or (.Get "build") $name -}}
+<figure class="example" data-example="{{ $name }}" data-build="{{ $build }}"
+  {{- with .Get "with" }} data-with="{{ . }}"{{ end }}>
   {{- if .Get "src" -}}
   <video class="clip"
     src="{{ .Get "src" }}"

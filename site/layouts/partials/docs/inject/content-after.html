@@ -48,10 +48,19 @@
 
       const asked = new URLSearchParams(location.search).get('play');
 
+      // What a figure plays and what it says to it. `with` goes in the
+      // address rather than being handed to the module, because the engine
+      // reads the address: spec 0131, and the same link then starts the same
+      // thing for whoever it is sent to.
+      const said = (figure) => figure && figure.dataset.with;
+
       for (const button of document.querySelectorAll('button.play')) {
         button.addEventListener('click', function () {
           const where = new URL(location.href);
+          const with_ = said(button.closest('figure.example'));
           where.searchParams.set('play', button.dataset.example);
+          if (with_) where.searchParams.set('with', with_);
+          else where.searchParams.delete('with');
           where.hash = button.dataset.example;
           location.href = where.toString();
         });
@@ -75,13 +84,24 @@
         return;
       }
 
+      // A link somebody was sent may carry `?play=orbit` and nothing else,
+      // so the figure's own words go in the address before the module reads
+      // them. Replaced rather than navigated to: the page is already the
+      // right page and a reload here would be a loop.
+      const with_ = said(figure);
+      if (with_ && new URLSearchParams(location.search).get('with') !== with_) {
+        const where = new URL(location.href);
+        where.searchParams.set('with', with_);
+        history.replaceState(null, '', where.toString());
+      }
+
       const canvas = document.createElement('canvas');
       canvas.setAttribute('data-blitzkit', '');
       canvas.className = 'live';
       clip.replaceWith(canvas);
       say('loading…');
 
-      import('/web/' + asked + '.js')
+      import('/web/' + (figure.dataset.build || asked) + '.js')
         .then(function (module) { return module.default(); })
         .then(function () {
           canvas.removeAttribute('data-blitzkit');
