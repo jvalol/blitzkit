@@ -63,6 +63,16 @@ band of half-land. That the explicit level also needs no derivatives, and so
 is allowed after a branch where spec 0129 forbids the implicit kind, is the
 second reason and not the first.
 
+**A mask makes a run cut-out.** The depth prepass writes depth with no
+texture bound, and the shadow passes cast with none, so both ask whether a
+run has holes in it and both asked the texture. A mask cuts a run whose own
+picture has no holes at all, so they called it solid: the prepass wrote depth
+over the holes, the colour pass cut them out, and what showed through was the
+clear colour. On xanadu's round world that is a black band along every coast,
+two and a half kilometres wide and seen edge-on from the ground. Jake, from
+four hundred metres up: *there's something black on the horizon.* Asked in one
+place now, of the run rather than of its picture.
+
 **The mask is part of a run's key**, as spec 0124's bump is: mesh, texture,
 bump, mask. One mesh under two masks is two runs, because whichever was bound
 last would otherwise draw both.
@@ -72,6 +82,7 @@ last would otherwise draw both.
 - One mesh and one texture under two masks come back as two runs. — `renderer::scene::tests::one_mesh_under_two_masks_is_two_batches`
 - A push that says nothing about a mask is keyed to the flat one, so it shares
   a run with everything else that said nothing. — `renderer::scene::tests::a_push_that_says_nothing_about_a_mask_is_keyed_flat`
+- A run under a mask has holes in it whatever its own picture says. — `renderer::asked::a_mask_makes_a_run_cut_out`
 
 ### Verified by hand
 

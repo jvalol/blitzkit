@@ -1531,6 +1531,28 @@ impl Renderer {
 
     /// And the one to bind for that set: the set's own if it was asked
     /// for, and the texture's own, which carries the flat bump and the flat
+    /// Whether a run has holes in it, which is what decides whether it can
+    /// write depth with no texture bound and whether it casts a shadow in a
+    /// pass that has none.
+    ///
+    /// **Its texture's holes or its mask's**, per spec 0132. Before the mask
+    /// a cut-out was always the surface's own alpha, so `holed` on the
+    /// texture answered the whole question; a mask cuts a draw whose own
+    /// picture has no holes at all, and every one of these passes would
+    /// otherwise treat it as solid.
+    ///
+    /// What that looks like is the fault spec 0099 already paid for on the
+    /// sky, from the other side: there the cut-out prepass wrote a hard mask
+    /// that rejected what was behind, and here the plain prepass writes a
+    /// solid one over the holes, so the colour pass cuts them out and what
+    /// shows through is the clear colour. On xanadu's round world that is a
+    /// black band along every coast, two and a half kilometres wide and seen
+    /// edge-on from the ground. Jake, from four hundred metres up:
+    /// *there's something black on the horizon.*
+    fn has_holes(&self, batch: &crate::renderer::scene::Batch) -> bool {
+        self.holed.get(batch.texture.0).copied().unwrap_or(false) || batch.mask != TextureId::FLAT
+    }
+
     /// mask, if not.
     fn surface_group(
         &self,
@@ -3345,13 +3367,12 @@ impl Renderer {
                 shadow_pass.set_bind_group(1, &self.which_bind_groups[which as usize], &[]);
 
                 for batch in drawn.at(slot).casting.iter() {
-                    let (mesh_id, texture_id, first, count) =
-                        (&batch.mesh, &batch.texture, &batch.first, &batch.count);
+                    let (mesh_id, first, count) = (&batch.mesh, &batch.first, &batch.count);
                     // a texture with holes casts no shadow here, for the
                     // reason the prepass skips it: this pass has no texture
                     // bound, so a line of lettering would throw the shadow
                     // of the rectangle it is written on. Spec 0047.
-                    if self.holed.get(texture_id.0).copied().unwrap_or(false) {
+                    if self.has_holes(batch) {
                         continue;
                     }
                     let mesh = &self.meshes[mesh_id.0];
@@ -3417,13 +3438,12 @@ impl Renderer {
                 shadow_pass.set_bind_group(2, &self.point_faces_bind_group, &[]);
 
                 for batch in drawn.at(slot).casting.iter() {
-                    let (mesh_id, texture_id, first, count) =
-                        (&batch.mesh, &batch.texture, &batch.first, &batch.count);
+                    let (mesh_id, first, count) = (&batch.mesh, &batch.first, &batch.count);
                     // a texture with holes casts no shadow here, for the
                     // reason the prepass skips it: this pass has no texture
                     // bound, so a line of lettering would throw the shadow
                     // of the rectangle it is written on. Spec 0047.
-                    if self.holed.get(texture_id.0).copied().unwrap_or(false) {
+                    if self.has_holes(batch) {
                         continue;
                     }
                     let mesh = &self.meshes[mesh_id.0];
@@ -3478,8 +3498,7 @@ impl Renderer {
                 prepass.set_bind_group(0, &self.camera_bind_group, &[0]);
 
                 for batch in drawn.picture().opaque.iter() {
-                    let (mesh_id, texture_id, first, count) =
-                        (&batch.mesh, &batch.texture, &batch.first, &batch.count);
+                    let (mesh_id, first, count) = (&batch.mesh, &batch.first, &batch.count);
                     let mesh = &self.meshes[mesh_id.0];
                     // a texture with holes in it cannot write depth with this
                     // pipeline: it has no texture bound and would fill in the
@@ -3490,10 +3509,7 @@ impl Renderer {
                     // the thing behind everything and it occludes nothing;
                     // what the prepass is for is a cut-out thing occluding
                     // what is behind it.
-                    if mesh.index_count == 0
-                        || mesh.sky
-                        || self.holed.get(texture_id.0).copied().unwrap_or(false)
-                    {
+                    if mesh.index_count == 0 || mesh.sky || self.has_holes(batch) {
                         continue;
                     }
                     as_it_stands(
@@ -3522,8 +3538,7 @@ impl Renderer {
                 prepass.set_pipeline(&self.cutout_prepass_pipeline);
 
                 for batch in drawn.picture().opaque.iter() {
-                    let (mesh_id, texture_id, first, count) =
-                        (&batch.mesh, &batch.texture, &batch.first, &batch.count);
+                    let (mesh_id, first, count) = (&batch.mesh, &batch.first, &batch.count);
                     let mesh = &self.meshes[mesh_id.0];
                     // Spec 0099: and no sky here either, which is the run
                     // that was actually hurting. A cloud deck's picture is
@@ -3534,15 +3549,12 @@ impl Renderer {
                     // the sky and wore the threshold as an outline. Jake
                     // played it and said the sky reads like an atlas of
                     // continents; the coastline was this.
-                    if mesh.index_count == 0
-                        || mesh.sky
-                        || !self.holed.get(texture_id.0).copied().unwrap_or(false)
-                    {
+                    if mesh.index_count == 0 || mesh.sky || !self.has_holes(batch) {
                         continue;
                     }
                     prepass.set_bind_group(
                         1,
-                        self.surface_group(*texture_id, batch.bump, batch.mask),
+                        self.surface_group(batch.texture, batch.bump, batch.mask),
                         &[],
                     );
                     as_it_stands(
@@ -3708,8 +3720,7 @@ impl Renderer {
                     // reads as snow lying on the field.
                     for shells in [false, true] {
                         for batch in batches.iter() {
-                            let (mesh_id, texture_id, first, count) =
-                                (&batch.mesh, &batch.texture, &batch.first, &batch.count);
+                            let (mesh_id, first, count) = (&batch.mesh, &batch.first, &batch.count);
                             let mesh = &self.meshes[mesh_id.0];
                             if mesh.index_count == 0 || mesh.shell != shells {
                                 continue;
@@ -3738,7 +3749,7 @@ impl Renderer {
                             }
                             mesh_pass.set_bind_group(
                                 1,
-                                self.surface_group(*texture_id, batch.bump, batch.mask),
+                                self.surface_group(batch.texture, batch.bump, batch.mask),
                                 &[],
                             );
                             mesh_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
@@ -8586,6 +8597,55 @@ mod asked {
         assert_eq!(after.0, id.0 + 1);
         assert_eq!(renderer.images.len(), renderer.textures.len());
         assert_eq!(renderer.holed.len(), renderer.textures.len());
+    }
+
+    /// Spec 0132: a mask makes a run cut-out whatever its own picture is,
+    /// which is what the depth prepass and the shadow passes go by.
+    ///
+    /// Without it they treat the run as solid: the prepass writes depth over
+    /// the holes and the colour pass then cuts them out, so what shows
+    /// through is the clear colour. On xanadu's round world that was a black
+    /// band along every coast.
+    #[test]
+    fn a_mask_makes_a_run_cut_out() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(16, 16)) else {
+            return;
+        };
+
+        let solid = crate::texture::TextureData::from_pixels(2, 2, vec![255; 2 * 2 * 4]);
+        let mut holes = vec![255u8; 2 * 2 * 4];
+        holes[3] = 0;
+        let holes = crate::texture::TextureData::from_pixels(2, 2, holes);
+
+        let solid = renderer.add_texture(&solid);
+        let holes = renderer.add_texture(&holes);
+
+        let run = |texture, mask| crate::renderer::scene::Batch {
+            mesh: MeshId(0),
+            texture,
+            bump: TextureId::FLAT,
+            mask,
+            first: 0,
+            count: 1,
+            from: crate::renderer::scene::Where::Frame,
+            standing: 0,
+        };
+
+        assert!(
+            !renderer.has_holes(&run(solid, TextureId::FLAT)),
+            "a solid picture under no mask was called cut-out, which costs \
+             it the plain prepass for nothing"
+        );
+        assert!(
+            renderer.has_holes(&run(holes, TextureId::FLAT)),
+            "a picture with a hole in it was called solid"
+        );
+        assert!(
+            renderer.has_holes(&run(solid, holes)),
+            "a solid picture under a mask was called solid, so the prepass \
+             writes depth over what the mask cuts away and the clear colour \
+             shows through it"
+        );
     }
 
     /// Spec 0090. A target's pixels are drawn, so a write to one is pixels
