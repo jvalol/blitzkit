@@ -257,6 +257,10 @@ pub struct Renderer {
     /// The view and not the texture: a `TextureView` holds its own, so a
     /// field for the texture beside it is a field nothing ever reads.
     flat_view: wgpu::TextureView,
+    /// And the plain white one a draw with no mask binds, since spec 0134
+    /// made the mask tint as well as cut. Not [`Self::flat_view`], which is
+    /// a normal and is lilac.
+    plain_view: wgpu::TextureView,
     shadow_pipeline: wgpu::RenderPipeline,
     /// A second one for a lamp's six faces: it has a fragment stage, because
     /// what goes in those maps is distance rather than depth. See spec 0022.
@@ -852,6 +856,52 @@ impl Renderer {
             ..Default::default()
         });
 
+        // **And a plain one for the mask, which is not the same picture.**
+        // The two shared `flat_view` while the mask was read for its alpha
+        // alone: opaque is opaque and the rgb went nowhere. The mask tints
+        // now, so what a draw that asked for no mask reads has to be white,
+        // and a flat bump is 128, 128, 255, which is a lilac wash over
+        // every surface in every game on this engine.
+        let plain_mask = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Plain Mask"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::texture::FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[crate::texture::DATA],
+        });
+
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &plain_mask,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let plain_view = plain_mask.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(crate::texture::DATA),
+            ..Default::default()
+        });
+
         let texture_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Texture Bind Group Layout"),
@@ -1442,6 +1492,7 @@ impl Renderer {
             instance_buffer,
             bumped: std::collections::HashMap::new(),
             flat_view,
+            plain_view,
         };
 
         // TextureId::WHITE, what an untextured mesh is drawn with, and
@@ -1499,10 +1550,23 @@ impl Renderer {
             format: Some(crate::texture::DATA),
             ..Default::default()
         });
-        // and the mask as the picture it is, per spec 0132. Only its alpha
-        // is read, which sRGB does not touch, so there is nothing here to
-        // undo the way the bump above has.
-        let over = self.images[mask.0].create_view(&Default::default());
+        // and the mask as the picture it is, per spec 0132. A colour and
+        // not data: spec 0134 reads its rgb as well as its alpha, and that
+        // rgb is a colour somebody wrote through sRGB, so this is the one
+        // of the three that wants no undoing the way the bump above does.
+        //
+        // **Except that `FLAT` here means no mask at all**, which is the
+        // key spec 0132 gives a push that asked for none. Its picture is
+        // the flat normal, 128, 128, 255, so once the mask tints, reading
+        // it as one washes every bumped surface in every game lilac. The
+        // plain white one stands in, the same as it does for a draw with
+        // no bump either.
+        let over = if mask == TextureId::FLAT {
+            None
+        } else {
+            Some(self.images[mask.0].create_view(&Default::default()))
+        };
+        let over = over.as_ref().unwrap_or(&self.plain_view);
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Bumped Texture Bind Group"),
             layout: &self.texture_bind_group_layout,
@@ -1521,7 +1585,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&over),
+                    resource: wgpu::BindingResource::TextureView(over),
                 },
             ],
         });
@@ -1529,8 +1593,6 @@ impl Renderer {
         self.bumped.insert((texture.0, bump.0, mask.0), group);
     }
 
-    /// And the one to bind for that set: the set's own if it was asked
-    /// for, and the texture's own, which carries the flat bump and the flat
     /// Whether a run has holes in it, which is what decides whether it can
     /// write depth with no texture bound and whether it casts a shadow in a
     /// pass that has none.
@@ -1553,6 +1615,8 @@ impl Renderer {
         self.holed.get(batch.texture.0).copied().unwrap_or(false) || batch.mask != TextureId::FLAT
     }
 
+    /// And the one to bind for that set: the set's own if it was asked for,
+    /// and the texture's own, which carries the flat bump and the plain
     /// mask, if not.
     fn surface_group(
         &self,
@@ -1664,11 +1728,12 @@ impl Renderer {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&self.flat_view),
                 },
-                // nor a mask, which is flat for the same reason: opaque, so
-                // the cut reads the texture's own alpha. Spec 0132.
+                // nor a mask: white and opaque, so the cut reads the
+                // texture's own alpha and the tint multiplies by one.
+                // Spec 0132, and spec 0134 for why it is not the bump.
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&self.flat_view),
+                    resource: wgpu::BindingResource::TextureView(&self.plain_view),
                 },
             ],
         });
@@ -1744,10 +1809,10 @@ impl Renderer {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&self.flat_view),
                 },
-                // and the flat mask with it, for the same reason.
+                // and the plain mask with it, for the same reason.
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&self.flat_view),
+                    resource: wgpu::BindingResource::TextureView(&self.plain_view),
                 },
             ],
         });
@@ -8645,6 +8710,137 @@ mod asked {
             "a solid picture under a mask was called solid, so the prepass \
              writes depth over what the mask cuts away and the clear colour \
              shows through it"
+        );
+    }
+
+    /// Spec 0134: a mask tints as well as cuts, and a draw with no mask
+    /// binds a plain white one.
+    ///
+    /// **The default is what can break and say nothing.** A mask and a bump
+    /// are both the second picture of a pair and they shared one view while
+    /// the mask was read for its alpha alone. A flat bump is 128, 128, 255,
+    /// so binding that where the mask goes is a lilac wash over every
+    /// surface in every game on this engine, and nothing in the code says
+    /// which. Held as an identity: no mask and a white mask draw one frame.
+    ///
+    /// **Both ways round the bind group**, because there are two. A draw
+    /// with a bump builds its set out of the texture table, where no mask
+    /// is keyed `TextureId::FLAT` and `FLAT`'s picture *is* the flat
+    /// normal, so that path washed lilac after the plain one was fixed.
+    /// `tests/pictures.rs`'s two bump tests caught it; this says it in one
+    /// line.
+    #[test]
+    fn a_mask_tints_and_no_mask_tints_by_one() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(32, 32)) else {
+            return;
+        };
+
+        let cube = renderer.add_mesh(&crate::mesh::MeshData::cube());
+        let plain = renderer.add_texture(&crate::texture::TextureData::from_pixels(
+            1,
+            1,
+            vec![255, 255, 255, 255],
+        ));
+        let half = renderer.add_texture(&crate::texture::TextureData::from_pixels(
+            1,
+            1,
+            vec![128, 128, 128, 255],
+        ));
+        // the same numbers as `TextureId::FLAT`, so it leans the normal
+        // nowhere, but its own id: `want_surface` skips the bumped group
+        // altogether when the bump and the mask are both `FLAT`, so a draw
+        // under `FLAT` never reaches the path this is here for.
+        let level = renderer.add_texture(&crate::texture::TextureData::from_pixels(
+            1,
+            1,
+            vec![128, 128, 255, 255],
+        ));
+
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let stands = crate::mesh::Transform::at(glam::vec3(0.0, 0.0, -2.0));
+
+        // **A bump makes this a different bind group**, built from the
+        // texture table rather than from the views kept beside it, and that
+        // is the one that bound the flat normal where the mask goes. So
+        // each of these is drawn both ways.
+        let shot = |renderer: &mut Renderer, mask: Option<TextureId>, bumped: bool| {
+            let mut scene = Scene::new();
+            scene.light.intensity = 0.0;
+            scene.light.ambient = glam::Vec3::ONE;
+
+            match (mask, bumped) {
+                (None, true) => scene.push_bumped(
+                    cube,
+                    TextureId::WHITE,
+                    level,
+                    &stands,
+                    glam::Vec4::ONE,
+                    32.0,
+                ),
+                (Some(_), true) => unreachable!("nothing pushes a bump and a mask"),
+                (None, false) => scene.push_cut(
+                    cube,
+                    TextureId::WHITE,
+                    &stands,
+                    glam::Vec4::ONE,
+                    32.0,
+                    crate::renderer::scene::Cut::WHOLE,
+                ),
+                (Some(mask), false) => scene.push_cut_wrapped(
+                    cube,
+                    TextureId::WHITE,
+                    mask,
+                    &stands,
+                    glam::Vec4::ONE,
+                    32.0,
+                    crate::renderer::scene::Cut::WHOLE,
+                ),
+            }
+
+            let shot = renderer.picture(&scene, &geometry, &text).pixels;
+            let at = ((16 * 32) + 16) * 4;
+
+            [shot[at], shot[at + 1], shot[at + 2]]
+        };
+
+        let bare = shot(&mut renderer, None, false);
+        let white = shot(&mut renderer, Some(plain), false);
+        let grey = shot(&mut renderer, Some(half), false);
+
+        let bumped = shot(&mut renderer, None, true);
+
+        assert!(
+            bare.iter().any(|&n| n > 20),
+            "the cube drew nothing at all, so the rest of this asks nothing: \
+             {:?}",
+            bare
+        );
+        assert_eq!(
+            bare, white,
+            "no mask drew {:?} and a white mask {:?}, so what a draw with no \
+             mask binds is not white",
+            bare, white
+        );
+        assert_eq!(
+            bare, bumped,
+            "the same surface drew {:?} plain and {:?} under a level bump: \
+             the bumped bind group reads the mask out of the texture table, \
+             where no mask is keyed `FLAT` and `FLAT` is the lilac normal",
+            bare, bumped
+        );
+        assert!(
+            grey[0] < bare[0] && grey[1] < bare[1] && grey[2] < bare[2],
+            "a grey mask came back at {:?} against {:?}, so the mask's colour \
+             is not reaching the surface",
+            grey,
+            bare
         );
     }
 

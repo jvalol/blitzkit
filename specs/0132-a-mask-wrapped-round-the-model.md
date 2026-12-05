@@ -99,6 +99,10 @@ world mirrored, and nothing here can tell.
 **Colour.** A mask decides whether a fragment is there, not what it looks
 like. A surface wanting two colours either side of a line is two draws.
 
+*Superseded by spec 0134*, which has the mask tint as well, and for exactly
+the case named above: xanadu's ground is one mesh per kind and the line
+between two of them was a triangle's edge.
+
 **Anything but a sphere.** The wrapping is spherical, so a mask on a cube or a
 mesh that does not surround its own origin is read somewhere, but not
 anywhere a picture was laid out for.

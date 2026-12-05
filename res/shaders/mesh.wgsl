@@ -932,13 +932,13 @@ fn wrapped_at(at: vec3<f32>) -> vec2<f32> {
 // half-land. That it also needs no derivatives, and so may be read after a
 // branch where spec 0129 forbids the implicit kind, is the second reason
 // rather than the first.
-fn masked(in: VertexOutput) -> f32 {
+fn masked(in: VertexOutput) -> vec4<f32> {
     return textureSampleLevel(
         mask_texture,
         surface_sampler,
         wrapped_at(in.model_position),
         0.0
-    ).a;
+    );
 }
 
 // How many steps the ball of air is cut into along a ray. Spec 0122.
@@ -1071,9 +1071,11 @@ fn fs_cutout(in: VertexOutput) {
     // two halves of a cut-out cannot say different things
     //
     let read = textureSample(surface_texture, surface_sampler, in.uv);
+    // the alpha alone here: a shadow is a shape and has no colour, and the
+    // mask's rgb is spec 0134's business in `fs_main`
     let sampled = vec4<f32>(
         read.rgb,
-        cut_alpha(min(read.a, masked(in)), in.cut.x, in.cut.y)
+        cut_alpha(min(read.a, masked(in).a), in.cut.x, in.cut.y)
     );
 
     if sampled.a < CUTOUT {
@@ -1213,12 +1215,21 @@ fn lit_surface(in: VertexOutput, normal: vec3<f32>, read: vec4<f32>) -> Lit {
     // which is every surface this engine drew before the term arrived.
     // **The lower of its own alpha and the mask's**, per spec 0132. A
     // surface cut by a picture laid over the whole of it keeps the holes its
-    // own picture has, and a draw that asked for no mask reads the flat one,
-    // which is opaque, so this line is `read.a` for everything that came
-    // before the mask existed.
+    // own picture has, and a draw that asked for no mask reads the plain
+    // one, which is white and opaque, so this line is `read` for
+    // everything that came before the mask existed.
+    //
+    // **And its colour as well as its alpha**, per spec 0134. A mask is a
+    // picture laid over the whole of a surface and read by direction, so
+    // where it says what colour the ground under it is, that answer is per
+    // fragment where the instance's own tint is per draw. The world's
+    // kinds are one mesh each and a mesh's edge is a triangle's edge, so
+    // grass met sand along a sawtooth of slivers 42 metres long. The grain
+    // still changes at that edge. The colour no longer does.
+    let over = masked(in);
     let sampled = vec4<f32>(
-        read.rgb,
-        cut_alpha(min(read.a, masked(in)), in.cut.x, in.cut.y)
+        read.rgb * over.rgb,
+        cut_alpha(min(read.a, over.a), in.cut.x, in.cut.y)
     );
 
     // and a texel the texture says is not there is not drawn, per spec 0047.
