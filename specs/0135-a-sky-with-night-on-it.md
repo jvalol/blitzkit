@@ -64,10 +64,20 @@ bit.
 
 ## Out of scope
 
-**The air.** `the_air_along` tests the sun at each sample already and is not
-this term, and at the pose above it still lends 27 levels at the middle of
-the disc where its own arithmetic says it should lend none. Measured and left
-alone here, because it is a different draw with a different cause.
+**The air**, which is not this term and turns out not to be wrong either.
+`the_air_along` tests the sun at each sample already. Drawn on its own at the
+pose above, its lit share is 0.000 at the middle of the disc and 1.000 at the
+sunward limb, and over the dark middle it darkens the ground it covers rather
+than lifting it, 52 to 49. What it does leave is a bright ring round the
+whole planet whatever the hour, because xanadu's air ball stands 1,680 metres
+over a world of radius 3,183: the shadow behind a planet is the planet's own
+width, so the outer third of the air's disc is outside it from every
+direction. That is a thickness, not a fault.
+
+An earlier reading here said the air lent 27 levels where it should lend
+none. That was a band of samples averaged across the disc at a fixed
+distance along the sun's axis, and the ends of each band reach past the
+planet into the lit ring. The number was the ring, not the middle.
 
 **What colour a deck is.** The engine multiplies by what the game hands over.
 xanadu works its sky colour out at the eye and gives one answer for a whole
