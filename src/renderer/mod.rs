@@ -8844,6 +8844,94 @@ mod asked {
         );
     }
 
+    /// Spec 0135: the fill goes out with the sun on a sky that stands
+    /// somewhere, so the night side of a world has night on its cloud.
+    ///
+    /// **The term that had no night in it.** `fs_sky` is
+    /// `base * (ambient + sun_on_a_sky(..))` and only the second of those
+    /// carried spec 0121's ball. A deck's own colour is the daylight the
+    /// game hands it, so the fill alone put a full day on the dark half of
+    /// a world: measured from 58 km over xanadu, twenty to thirty levels
+    /// flat across the night side with no lean toward the sun at all.
+    ///
+    /// The sun is turned off here and the fill turned up, so what is
+    /// measured is the fill and nothing else.
+    #[test]
+    fn a_sky_that_stands_somewhere_loses_its_fill_to_the_night() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(32, 32)) else {
+            return;
+        };
+
+        let wall = crate::mesh::MeshData::new(
+            vec![
+                crate::mesh::Vertex::new([-4.0, -4.0, -5.0], [0.0, 0.0, 1.0], [0.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, -4.0, -5.0], [0.0, 0.0, 1.0], [1.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, 4.0, -5.0], [0.0, 0.0, 1.0], [1.0, 0.0]),
+                crate::mesh::Vertex::new([-4.0, 4.0, -5.0], [0.0, 0.0, 1.0], [0.0, 0.0]),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+        let sky = renderer.add_sky_mesh(&wall);
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        // the light travels toward +x, so what the wall faces is -x. A ball
+        // out that way stands between the wall and the sun; the same ball
+        // the other way is behind the wall and is not in the way at all.
+        let shot = |renderer: &mut Renderer, blocker: f32, sun: f32| {
+            let mut scene = Scene::new();
+            scene.light.direction = glam::Vec3::X;
+            scene.light.intensity = 0.0;
+            scene.light.ambient = glam::Vec3::ONE;
+            scene.light.blocked_by = Some((glam::vec3(blocker, 0.0, -5.0), 1.0));
+            scene.push_sunlit(
+                sky,
+                TextureId::WHITE,
+                TextureId::FLAT,
+                &crate::mesh::Transform::default(),
+                glam::Vec4::ONE,
+                crate::renderer::scene::Cut::WHOLE,
+                sun,
+            );
+
+            let shot = renderer.picture(&scene, &geometry, &text).pixels;
+            let at = ((16 * 32) + 16) * 4;
+
+            [shot[at], shot[at + 1], shot[at + 2]]
+        };
+
+        let lit = shot(&mut renderer, 3.0, 1.0);
+        let night = shot(&mut renderer, -3.0, 1.0);
+        // and a backdrop, which takes no sun and so takes no night either
+        let behind = shot(&mut renderer, -3.0, 0.0);
+
+        assert!(
+            lit.iter().any(|&n| n > 200),
+            "the wall with nothing in the way came back at {:?}, so the fill \
+             is not what this is measuring",
+            lit
+        );
+        assert!(
+            night.iter().all(|&n| n < 20),
+            "the wall with the world between it and the sun came back at \
+             {:?} against {:?} lit, so its fill has no night in it",
+            night,
+            lit
+        );
+        assert_eq!(
+            lit, behind,
+            "a sky that takes no sun came back at {:?} against {:?}: spec \
+             0086's backdrop is not lit by a world's sun and must not be \
+             dimmed by its shadow",
+            behind, lit
+        );
+    }
+
     /// Spec 0090. A target's pixels are drawn, so a write to one is pixels
     /// the next frame throws away. Refused, and nothing changed by asking.
     #[test]

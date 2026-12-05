@@ -3531,8 +3531,8 @@ mod tests {
         );
         // read in three places: the sun's own term on a surface, spec 0122's
         // air, which asks once a sample rather than once for the fragment,
-        // and spec 0123's sky, which is a surface the sun falls on and asks
-        // the same question the first one does
+        // and spec 0123's sky, which asks it once in `the_day_reaches_a_sky`
+        // and spends the answer on both its sun and its fill, per spec 0135
         assert_eq!(
             source.matches("the_world_in_the_way(").count(),
             4,

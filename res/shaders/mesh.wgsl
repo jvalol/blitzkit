@@ -1373,16 +1373,41 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 // Which side of the world a point is on is not this term's question and never
 // was. Spec 0121's ball answers it, and answers it the same for both copies,
 // so where the sign would have mattered the world is already in the way.
-fn sun_on_a_sky(in: VertexOutput, facing: vec3<f32>) -> vec3<f32> {
+fn sun_on_a_sky(in: VertexOutput, facing: vec3<f32>, reaches: f32) -> vec3<f32> {
     if in.sun <= 0.0 {
         return vec3<f32>(0.0);
     }
 
     let to_light = normalize(-uniforms.light_direction.xyz);
     let lambert = abs(dot(facing, to_light));
-    let reaches = the_world_in_the_way(in.world_position, to_light, BLOCKED_SOFT);
 
     return uniforms.light_color.rgb * uniforms.light_color.a * lambert * reaches * in.sun;
+}
+
+// How much of the day reaches a sky that stands somewhere. Spec 0135.
+//
+// **The fill as well as the sun, which is the half that was missing.** A
+// deck's own colour is daylight, handed over by the game, and the fill
+// multiplies it on every fragment the shell has. So the night side of a
+// world wore a full day's cloud: from 58 km out over xanadu the decks put
+// twenty to thirty levels on the dark half of the planet, flat, with no
+// lean toward the sun at all, and that is most of what washed the
+// terminator away. Jake: *the shadow of the earth doesn't seem to match
+// where the sun is.*
+//
+// Only a sky that takes the sun's angle. A backdrop at the far plane has
+// `in.sun` at nought, per spec 0086, and the stars behind a world are not
+// lit by its sun and must not be dimmed by its shadow.
+fn the_day_reaches_a_sky(in: VertexOutput) -> f32 {
+    if in.sun <= 0.0 {
+        return 1.0;
+    }
+
+    return the_world_in_the_way(
+        in.world_position,
+        normalize(-uniforms.light_direction.xyz),
+        BLOCKED_SOFT
+    );
 }
 
 // Spec 0086: what stands behind everything is not a surface the sun falls on.
@@ -1426,9 +1451,14 @@ fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let sampled = vec4<f32>(read.rgb, cut_alpha(read.a, in.cut.x, in.cut.y));
     let base = in.color * sampled;
+    // **And the fill goes out with the sun on a shell that stands
+    // somewhere**, per spec 0135. One answer, read once and handed to both
+    // terms, since a deck lit on one side and filled on both is a deck with
+    // no night on it.
+    let reaches = the_day_reaches_a_sky(in);
 
     return vec4<f32>(
-        base.rgb * (uniforms.ambient.rgb + sun_on_a_sky(in, facing)),
+        base.rgb * (uniforms.ambient.rgb * reaches + sun_on_a_sky(in, facing, reaches)),
         base.a
     );
 }
