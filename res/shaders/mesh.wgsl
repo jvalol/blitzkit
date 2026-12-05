@@ -984,6 +984,27 @@ fn through_a_ball(way: vec3<f32>, middle: vec3<f32>, radius: f32) -> vec2<f32> {
     return vec2<f32>(along - reach, along + reach);
 }
 
+// Where in the air's own row to read a height, as a texture coordinate.
+//
+// **Inside the first and last texel's own middles, because the one sampler
+// this engine has repeats.** The row is a ramp from the ground to the top
+// of the air, and the sampler filters linearly across the seam: at the top
+// of the column it blends the thinnest air in the table with the thickest,
+// which is the first texel. Seen from orbit that drew a bright arc round
+// the planet, detached from its limb by a band of nothing, with the densest
+// air in the table painted on the outside of the sky. Jake, of the whole
+// of it: *go after the air.*
+//
+// The width comes from the texture rather than from a number here, so a
+// row of any length is read at its texel centres and nothing has to be
+// told how long it is.
+fn a_texel_of_its_own(up: f32) -> f32 {
+    let wide = f32(textureDimensions(surface_texture, 0).x);
+    let half = 0.5 / max(wide, 1.0);
+
+    return clamp(up, half, 1.0 - half);
+}
+
 // The air along a ray, as the colour it lends and the depth of it. Spec
 // 0122.
 //
@@ -1038,7 +1059,12 @@ fn the_air_along(way: vec3<f32>, tint: vec4<f32>, on: vec3<f32>, floor: f32) -> 
     for (var n = 0; n < AIR_STEPS; n = n + 1) {
         let at = way * (starts + step * (f32(n) + 0.5));
         let up = clamp((length(at - middle) - ground) / top, 0.0, 1.0);
-        let air = textureSampleLevel(surface_texture, surface_sampler, vec2<f32>(up, 0.5), 0.0);
+        let air = textureSampleLevel(
+            surface_texture,
+            surface_sampler,
+            vec2<f32>(a_texel_of_its_own(up), 0.5),
+            0.0
+        );
         let here = air.a * step;
         // **And the sun at this sample, not at the surface.** Spec 0122
         // asked once for the fragment, on the grounds that the air is thin

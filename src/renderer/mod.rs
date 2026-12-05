@@ -8932,6 +8932,101 @@ mod asked {
         );
     }
 
+    /// Spec 0136: the air's column is read at its own texel centres, so the
+    /// top of it is not the bottom of it.
+    ///
+    /// **The air is an eighth of a row and the rest of it is nothing**, so
+    /// every ray whose closest approach stands above the air's halfway mark
+    /// has nothing to find. Against a solid row, which lights the ball right
+    /// out to its silhouette, that is a visibly smaller disc: 0.56 of the
+    /// air's height is the last texel with anything in it, which on a ball
+    /// whose air runs from one radius to two is 0.78 of the rim.
+    ///
+    /// Its control is the solid row beside it, which says the ball draws at
+    /// all, and the fault it is here for: read with the engine's one
+    /// repeating sampler, the empty top blends into the dense bottom and the
+    /// disc reaches the rim either way.
+    #[test]
+    fn the_air_s_column_does_not_wrap_round_to_its_own_floor() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(128, 128)) else {
+            return;
+        };
+
+        let ball = renderer.add_sky_mesh(&crate::mesh::MeshData::sphere(64, 32));
+        let mut row = |half: bool| {
+            let mut pixels = Vec::new();
+
+            for n in 0..8 {
+                pixels.extend_from_slice(&[255, 255, 255]);
+                pixels.push(if half && n >= 4 { 0 } else { 255 });
+            }
+
+            renderer.add_texture(&crate::texture::TextureData::from_pixels(8, 1, pixels))
+        };
+        let thins = row(true);
+        let solid = row(false);
+
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        // a ball of air from one radius out to two, five out in front of the
+        // eye, which stands outside it as spec 0122's air always is
+        let middle = glam::vec3(0.0, 0.0, -5.0);
+        let across = |renderer: &mut Renderer, column: TextureId| {
+            let mut scene = Scene::new();
+
+            scene.air(
+                ball,
+                column,
+                &crate::mesh::Transform::at(middle).with_scale(glam::Vec3::splat(4.0)),
+                glam::Vec4::ONE,
+                crate::renderer::scene::Air {
+                    middle,
+                    ground: 1.0,
+                    top: 1.0,
+                    floor: 0.0,
+                },
+            );
+
+            let shot = renderer.picture(&scene, &geometry, &text).pixels;
+
+            (0..128)
+                .filter(|x| {
+                    let at = ((64 * 128) + x) * 4;
+
+                    shot[at..at + 3].iter().any(|&n| n >= 8)
+                })
+                .count()
+        };
+
+        let whole = across(&mut renderer, solid);
+        let thin = across(&mut renderer, thins);
+
+        assert!(
+            whole > 16,
+            "a ball of air under a solid column came back {} pixels across, \
+             so this is measuring nothing",
+            whole
+        );
+        assert!(
+            thin > 0,
+            "a ball of air whose lower half has air in it came back empty"
+        );
+        assert!(
+            (thin as f32) < 0.85 * whole as f32,
+            "the air reached {} pixels across where its own column stops \
+             partway up, against {} for a solid one: the top of the column \
+             is reading as the bottom of it",
+            thin,
+            whole
+        );
+    }
+
     /// Spec 0090. A target's pixels are drawn, so a write to one is pixels
     /// the next frame throws away. Refused, and nothing changed by asking.
     #[test]
