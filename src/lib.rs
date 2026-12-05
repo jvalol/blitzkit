@@ -1254,8 +1254,9 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
             // and the poster is one of these, taken before the encoder ever
             // sees it, so it is still the frame the engine made. Spec 0118.
             if let Some((to, _)) = poster.as_ref().filter(|(_, at)| *at == frame) {
-                if let Err(why) = picture::save(&drawn, to) {
-                    eprintln!("{}", why);
+                match picture::save(&drawn, to) {
+                    Ok(()) => said_where(to),
+                    Err(why) => eprintln!("{}", why),
                 }
             }
 
@@ -1272,10 +1273,59 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
     // The last frame is already drawn, so this only fetches it.
     if let Wanted::Picture(to) = wanted {
         let drawn = renderer.read_back();
-        if let Err(why) = picture::save(&drawn, &to) {
-            eprintln!("{}", why);
+        match picture::save(&drawn, &to) {
+            Ok(()) => said_where(&to),
+            Err(why) => eprintln!("{}", why),
         }
     }
+}
+
+/// Say where a still went, as a path worth clicking.
+///
+/// **In full, rather than as it was asked for.** A relative path only means
+/// something beside the directory the game was started in, and that is not
+/// on screen. This project is a dozen checkouts under one root sharing one
+/// `target`, so which directory that was is a real question. Jake, having
+/// run a picture and watched the log stop at `drawing 1200 by 948`:
+/// *always print at least the path to the image.*
+///
+/// It is not a `log::info!`, because the point of the line is to be
+/// selected and pasted and a timestamp and a module in front of it are in
+/// the way. It is on stderr with the rest of the engine's talk so a game
+/// keeps stdout to itself.
+///
+/// **Printed, never opened.** `refresh-examples` writes seventeen of these
+/// in a row, and a viewer for each is not what anybody asked for. Opening
+/// one is the caller's to do, after the run.
+#[cfg(not(target_arch = "wasm32"))]
+fn said_where(to: &std::path::Path) {
+    let from = std::env::current_dir().unwrap_or_default();
+
+    eprintln!("{}", where_it_went(to, &from));
+}
+
+/// The line itself, apart from printing it, so a test can read it.
+///
+/// **Handed the directory to resolve against rather than reading it.**
+/// `set_current_dir` is the process's, so a test that moved it to check
+/// this would be moving it under every other test in the binary. Passing
+/// `from` in makes the one interesting case, a bare name becoming a whole
+/// path, something a test can state without touching anything.
+///
+/// A path that cannot be resolved is said as it was joined rather than not
+/// said at all: the file is there either way, and half an answer beats
+/// none.
+#[cfg(not(target_arch = "wasm32"))]
+fn where_it_went(to: &std::path::Path, from: &std::path::Path) -> String {
+    let full = if to.is_absolute() {
+        to.to_path_buf()
+    } else {
+        from.join(to)
+    };
+
+    let full = std::fs::canonicalize(&full).unwrap_or(full);
+
+    format!("the picture is at {}", full.display())
 }
 
 /// Where the log goes.
@@ -2046,6 +2096,36 @@ mod tests {
             poster,
             Some((std::path::PathBuf::from("/tmp/poster.png"), 12.0)),
             "the film was not asked to keep a frame"
+        );
+    }
+
+    /// Spec 0137: a picture says where it went, and says it in full.
+    ///
+    /// The negative control is the path as it was given. A line that
+    /// repeated `one.png` would pass any check that only looks for the
+    /// name in it, and a bare name is exactly what was no use: this
+    /// project is a dozen checkouts under one root, so which directory a
+    /// relative path hangs off is a real question.
+    #[test]
+    fn a_written_picture_says_its_whole_path() {
+        let from = std::path::Path::new("/somewhere/that/is/not/there");
+        let said = where_it_went(std::path::Path::new("one.png"), from);
+
+        let named = std::path::Path::new(
+            said.strip_prefix("the picture is at ")
+                .unwrap_or_else(|| panic!("the line read {:?}", said)),
+        );
+
+        assert!(named.is_absolute(), "it gave back {:?}", said);
+        assert_eq!(named, from.join("one.png"), "it named somewhere else");
+
+        // and one already whole is left alone rather than joined twice
+        let whole = std::path::Path::new("/tmp/nothing-of-the-sort.png");
+
+        assert_eq!(
+            where_it_went(whole, from),
+            format!("the picture is at {}", whole.display()),
+            "an absolute path was hung off the directory as well"
         );
     }
 
