@@ -5493,6 +5493,8 @@ struct SceneUniform {
     light_direction: [f32; 4],
     /// rgb is the color, a is the intensity.
     light_color: [f32; 4],
+    /// rgb is the fill, a is how much of it a sky keeps where the ball
+    /// below stands between it and the sun. Spec 0138.
     ambient: [f32; 4],
     /// A ball the light does not reach through, per spec 0121: xyz is its
     /// middle and w its radius. A radius at or under nought is none, which
@@ -5577,7 +5579,10 @@ impl SceneUniform {
             camera_position: glam::Vec4::ZERO.to_array(),
             light_direction: light.direction.normalize_or_zero().extend(0.0).to_array(),
             light_color: light.color.extend(light.intensity).to_array(),
-            ambient: light.ambient.extend(0.0).to_array(),
+            // **And the share of it a sky keeps in the world's shadow in
+            // the fourth**, per spec 0138. Its own field would be four
+            // bytes and twelve of padding, and this one was spare.
+            ambient: light.ambient.extend(light.fill_in_the_shadow).to_array(),
             // **With the eye taken off it, like everything else here.** Spec
             // 0051 puts the eye at the origin, so a ball given in the world
             // would stand a camera's distance from where it is.
@@ -8929,6 +8934,90 @@ mod asked {
              0086's backdrop is not lit by a world's sun and must not be \
              dimmed by its shadow",
             behind, lit
+        );
+    }
+
+    /// Spec 0138: and what it keeps of that fill is the game's to say,
+    /// rather than nothing.
+    ///
+    /// **Because nothing is blacker than the ground under it.** Spec 0135
+    /// is right in direction, a deck lit on one side and filled on both
+    /// being a deck with no night on it, and taken the whole way it leaves
+    /// a cloud deck at pure black on the night side of a globe: under a
+    /// sky the game has given a night colour of its own, over ground that
+    /// keeps its fill and reads as night. From 190 km over xanadu that
+    /// drew ink shards on a lit planet, and the only pure black in the
+    /// frame was its weather.
+    ///
+    /// Its control is `nothing` here, which is the field a game has not
+    /// set and is what the test above this one measures all the way down.
+    #[test]
+    fn a_sky_in_the_world_s_shadow_keeps_the_fill_a_game_leaves_it() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(32, 32)) else {
+            return;
+        };
+
+        let wall = crate::mesh::MeshData::new(
+            vec![
+                crate::mesh::Vertex::new([-4.0, -4.0, -5.0], [0.0, 0.0, 1.0], [0.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, -4.0, -5.0], [0.0, 0.0, 1.0], [1.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, 4.0, -5.0], [0.0, 0.0, 1.0], [1.0, 0.0]),
+                crate::mesh::Vertex::new([-4.0, 4.0, -5.0], [0.0, 0.0, 1.0], [0.0, 0.0]),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+        let sky = renderer.add_sky_mesh(&wall);
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        // the same wall and the same ball as the test above, always in the
+        // way: what moves here is only what the game leaves behind it.
+        let shot = |renderer: &mut Renderer, left: f32| {
+            let mut scene = Scene::new();
+            scene.light.direction = glam::Vec3::X;
+            scene.light.intensity = 0.0;
+            scene.light.ambient = glam::Vec3::ONE;
+            scene.light.blocked_by = Some((glam::vec3(-3.0, 0.0, -5.0), 1.0));
+            scene.light.fill_in_the_shadow = left;
+            scene.push_sunlit(
+                sky,
+                TextureId::WHITE,
+                TextureId::FLAT,
+                &crate::mesh::Transform::default(),
+                glam::Vec4::ONE,
+                crate::renderer::scene::Cut::WHOLE,
+                1.0,
+            );
+
+            let shot = renderer.picture(&scene, &geometry, &text).pixels;
+            let at = ((16 * 32) + 16) * 4;
+
+            [shot[at], shot[at + 1], shot[at + 2]]
+        };
+
+        let nothing = shot(&mut renderer, 0.0);
+        let some = shot(&mut renderer, 0.25);
+        let whole = shot(&mut renderer, 1.0);
+
+        assert!(
+            nothing.iter().all(|&n| n < 20),
+            "with nothing left behind the world the wall came back at {:?},              so this is not measuring the shadow at all",
+            nothing
+        );
+        assert!(
+            some.iter().all(|&n| n > 40) && some.iter().all(|&n| n < 200),
+            "with a quarter of the fill left the wall came back at {:?},              which is either the black it was or the day it never had",
+            some
+        );
+        assert!(
+            whole.iter().all(|&n| n > 200),
+            "with the whole fill left the wall came back at {:?}, so the              share is not reaching the shader",
+            whole
         );
     }
 

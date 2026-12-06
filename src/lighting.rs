@@ -35,6 +35,19 @@ pub struct Light {
     /// **`None` for every light until a game says otherwise**, so nothing
     /// drawn before this is drawn differently.
     pub blocked_by: Option<(Vec3, f32)>,
+    /// How much of [`Light::ambient`] a sky keeps where [`Light::blocked_by`]
+    /// stands between it and the sun, nought to one. Spec 0138.
+    ///
+    /// **Read only where a sky takes the sun's angle**, which is
+    /// `Scene::push_sunlit` and nothing else, so a game that draws no sky
+    /// at a place has no opinion here.
+    ///
+    /// Nought is what every light did before this, and it is wrong in one
+    /// direction the way a whole fill is wrong in the other: a deck with
+    /// the fill taken off it entirely comes out pure black on the night
+    /// side of a globe, under a sky the game has given a night colour and
+    /// over ground that keeps its own fill.
+    pub fill_in_the_shadow: f32,
 }
 
 impl Light {
@@ -46,6 +59,7 @@ impl Light {
             intensity: 1.0,
             ambient: Vec3::splat(0.15),
             blocked_by: None,
+            fill_in_the_shadow: 0.0,
         }
     }
 

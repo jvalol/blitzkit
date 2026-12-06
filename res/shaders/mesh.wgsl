@@ -1410,6 +1410,23 @@ fn sun_on_a_sky(in: VertexOutput, facing: vec3<f32>, reaches: f32) -> vec3<f32> 
     return uniforms.light_color.rgb * uniforms.light_color.a * lambert * reaches * in.sun;
 }
 
+// How much of the fill a sky has where the world stands between it and the
+// sun. Spec 0138.
+//
+// **Not nothing, which is where spec 0135 left it.** Taking the fill out
+// along with the sun is right in direction and wrong at the end of it: the
+// night half of a cloud deck came out pure black, under a sky the game has
+// given a night colour of its own and over ground that keeps its fill and
+// reads as night. From 190 km over xanadu the clouds the other side of the
+// terminator were ink shards on a lit planet, which is what sent this
+// looking.
+//
+// What is left is `ambient.w`, which the game sets and which is nought
+// unless it does, so nothing drawn before this is drawn differently.
+fn the_fill_reaches_a_sky(reaches: f32) -> f32 {
+    return mix(uniforms.ambient.w, 1.0, reaches);
+}
+
 // How much of the day reaches a sky that stands somewhere. Spec 0135.
 //
 // **The fill as well as the sun, which is the half that was missing.** A
@@ -1484,7 +1501,8 @@ fn fs_sky(in: VertexOutput) -> @location(0) vec4<f32> {
     let reaches = the_day_reaches_a_sky(in);
 
     return vec4<f32>(
-        base.rgb * (uniforms.ambient.rgb * reaches + sun_on_a_sky(in, facing, reaches)),
+        base.rgb * (uniforms.ambient.rgb * the_fill_reaches_a_sky(reaches)
+            + sun_on_a_sky(in, facing, reaches)),
         base.a
     );
 }
