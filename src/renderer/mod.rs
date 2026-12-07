@@ -146,6 +146,10 @@ pub struct Renderer {
     /// And the same shader on the translucent states, for a cloud deck.
     /// Spec 0099.
     sky_translucent_pipelines: [wgpu::RenderPipeline; 2],
+    /// Spec 0141: `fs_main` with the air left off, on the mesh pass's own
+    /// states and on each of spec 0018's two see-through ones.
+    airless_pipeline: wgpu::RenderPipeline,
+    airless_translucent_pipelines: [wgpu::RenderPipeline; 2],
     /// The prepass again for anything whose texture has holes in it, with the
     /// texture bound so the holes can be cut before the depth is written.
     /// Spec 0047.
@@ -337,6 +341,9 @@ struct GpuMesh {
     /// round the eye, so that it is drawn after the world's own
     /// see-through things. Spec 0099.
     shell: bool,
+    /// Spec 0141: drawn by the airless pipelines, which are the ordinary
+    /// ones with spec 0140's air left off the end.
+    airless: bool,
     /// Where this mesh's own vertices start in the pool, and where its
     /// indices do. Spec 0107.
     first_vertex: u32,
@@ -1298,6 +1305,44 @@ impl Renderer {
             )
         });
 
+        // and twice more again for spec 0141's airless meshes: `fs_main`
+        // with spec 0140's air left off the end, on the mesh pass's own
+        // states and on each of the two see-through ones. A body outside a
+        // world's air is opaque wherever anybody has wanted one so far, so
+        // the pair is here for the same reason the sky's is: a flag that
+        // quietly did nothing on a see-through mesh would be a trap, and
+        // the states are the only thing that differs.
+        let airless_pipeline = create_mesh_pipeline(
+            &device,
+            drawn,
+            MeshLayouts {
+                camera: &camera_bind_group_layout,
+                texture: &texture_bind_group_layout,
+                shadow: &shadow_bind_group_layout,
+                scene_depth: &scene_depth_layout,
+            },
+            depth::mesh_primitive_state(),
+            depth::read_only_state(),
+            samples,
+            "fs_airless",
+        );
+        let airless_translucent_pipelines = [wgpu::Face::Front, wgpu::Face::Back].map(|cull| {
+            create_mesh_pipeline(
+                &device,
+                drawn,
+                MeshLayouts {
+                    camera: &camera_bind_group_layout,
+                    texture: &texture_bind_group_layout,
+                    shadow: &shadow_bind_group_layout,
+                    scene_depth: &scene_depth_layout,
+                },
+                depth::translucent_primitive_state(cull),
+                depth::translucent_state(),
+                samples,
+                "fs_airless",
+            )
+        });
+
         // and spec 0098's tracer, which shares none of the above: its own
         // bind group, because the camera's carries sixty four lamps and four
         // spots and a tracer reads none of them, and its own shader.
@@ -1429,6 +1474,8 @@ impl Renderer {
             mesh_pipeline,
             sky_pipeline,
             sky_translucent_pipelines,
+            airless_pipeline,
+            airless_translucent_pipelines,
             cutout_prepass_pipeline,
             outline_pipeline,
             outline_buffer,
@@ -2109,6 +2156,7 @@ impl Renderer {
             water: false,
             sky: false,
             shell: false,
+            airless: false,
         });
 
         MeshId(self.meshes.len() - 1)
@@ -2133,6 +2181,42 @@ impl Renderer {
     pub fn add_water_mesh(&mut self, data: &MeshData) -> MeshId {
         let id = self.add_mesh(data);
         self.meshes[id.0].water = true;
+
+        id
+    }
+
+    /// The same, for a body that stands outside the world's air rather than
+    /// behind it. Spec 0141.
+    ///
+    /// **Because spec 0140's haze is a depth and a moon has no depth of air
+    /// in front of it.** `fs_main` ends on `1 - exp(-d * a_metre)` of the
+    /// colour a metre of air lends, which closes at about two and a half
+    /// kilometres on xanadu's settings. Anything further out than that is
+    /// drawn as the air and nothing else: xanadu's spec 0188 found the sun
+    /// that way at 12,147 metres, and its moon stands 5,880 metres from a
+    /// garden, where the sum covers 0.998 of it.
+    ///
+    /// **Where spec 0099's shell is the other answer and costs more.**
+    /// `add_shell_mesh` leaves the haze behind as well, because `fs_sky`
+    /// never had it, and that is the right trade for a sun: a disc past one
+    /// in every channel wants no lambert on it. It is the wrong trade for a
+    /// body, because `fs_sky` lights a surface with `abs(dot)` of a share
+    /// the instance carries, which is no terminator, no highlight and no
+    /// shadow. Measured on xanadu's moon at midnight, against a night sky of
+    /// 15, 30, 61: hazed it draws 22, 36, 61, as a shell 35, 42, 66, and
+    /// with the air simply off 96, 95, 104. The shell is a quarter of the
+    /// way and it is flat.
+    ///
+    /// Said at the upload, like water's own mark and for water's own reason:
+    /// it is a fact about the mesh rather than about one copy of it, and the
+    /// alternative is a flag on every instance in a scene for a thing two
+    /// meshes use.
+    ///
+    /// Nothing else about the mesh changes. It is depth tested and depth
+    /// writing, it is in the cut-out prepass, and the hills cut it off.
+    pub fn add_airless_mesh(&mut self, data: &MeshData) -> MeshId {
+        let id = self.add_mesh(data);
+        self.meshes[id.0].airless = true;
 
         id
     }
@@ -3753,23 +3837,26 @@ impl Renderer {
                         &self.mesh_pipeline,
                         &self.mesh_pipeline,
                         &self.sky_pipeline,
+                        &self.airless_pipeline,
                         &drawn.picture().opaque,
                     ),
                     (
                         &self.translucent_pipelines[0],
                         &self.water_pipelines[0],
                         &self.sky_translucent_pipelines[0],
+                        &self.airless_translucent_pipelines[0],
                         &drawn.picture().translucent,
                     ),
                     (
                         &self.translucent_pipelines[1],
                         &self.water_pipelines[1],
                         &self.sky_translucent_pipelines[1],
+                        &self.airless_translucent_pipelines[1],
                         &drawn.picture().translucent,
                     ),
                 ];
 
-                for (pipeline, for_water, for_sky, batches) in runs {
+                for (pipeline, for_water, for_sky, for_airless, batches) in runs {
                     if batches.is_empty() {
                         continue;
                     }
@@ -3807,6 +3894,13 @@ impl Renderer {
                                 for_sky
                             } else if mesh.water {
                                 for_water
+                            } else if mesh.airless {
+                                // spec 0141, and after the other two
+                                // because a sky and a body of water are
+                                // each already outside this question: one
+                                // is the thing behind everything and the
+                                // other is a surface you stand over.
+                                for_airless
                             } else {
                                 pipeline
                             };
@@ -9711,6 +9805,73 @@ mod asked {
              the wall was drawn on top of a deck in front of it",
             red,
             blue
+        );
+    }
+
+    /// Spec 0141: a mesh can stand outside spec 0140's air.
+    ///
+    /// **With its own negative control in the frame.** The two walls are
+    /// one geometry at one distance under one air, and the only thing that
+    /// differs is which `add_*` uploaded them: take the mark off and the
+    /// right half reads what the left half reads, which is the air.
+    #[test]
+    fn an_airless_mesh_is_not_drawn_through_the_air() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(64, 64)) else {
+            return;
+        };
+
+        let up = [0.0, 0.0, 1.0];
+        let wall = crate::mesh::MeshData::new(
+            vec![
+                crate::mesh::Vertex::new([-20.0, -20.0, -50.0], up, [0.0, 1.0]),
+                crate::mesh::Vertex::new([20.0, -20.0, -50.0], up, [1.0, 1.0]),
+                crate::mesh::Vertex::new([20.0, 20.0, -50.0], up, [1.0, 0.0]),
+                crate::mesh::Vertex::new([-20.0, 20.0, -50.0], up, [0.0, 0.0]),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+        let hazed = renderer.add_mesh(&wall);
+        let clear = renderer.add_airless_mesh(&wall);
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let mut scene = Scene::new();
+        scene.light.intensity = 0.0;
+        scene.light.ambient = glam::Vec3::ONE;
+        // fifty metres out at six hundredths a metre, which covers 0.95 of
+        // whatever is behind it
+        scene.air_about_you(glam::vec3(0.0, 0.0, 1.0), 0.06);
+        scene.push_colored(
+            hazed,
+            &crate::mesh::Transform::at(glam::vec3(-21.0, 0.0, 0.0)),
+            glam::vec4(1.0, 0.0, 0.0, 1.0),
+        );
+        scene.push_colored(
+            clear,
+            &crate::mesh::Transform::at(glam::vec3(21.0, 0.0, 0.0)),
+            glam::vec4(1.0, 0.0, 0.0, 1.0),
+        );
+
+        let shot = renderer
+            .picture(&scene, &Geometry::new(), &TextRenderer::new())
+            .pixels;
+        let red = |x: usize| shot[((32 * 64) + x) * 4];
+        let blue = |x: usize| shot[((32 * 64) + x) * 4 + 2];
+
+        assert!(
+            red(16) < 64 && blue(16) > 192,
+            "through the air a red wall reads r {} b {}",
+            red(16),
+            blue(16)
+        );
+        assert!(
+            red(48) > 192 && blue(48) < 64,
+            "outside it the same wall reads r {} b {}",
+            red(48),
+            blue(48)
         );
     }
 

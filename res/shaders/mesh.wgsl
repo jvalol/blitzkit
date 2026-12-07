@@ -1376,8 +1376,9 @@ fn the_air_here(in: VertexOutput) -> vec4<f32> {
     return the_air_along(way, in.color, in.world_position, in.air - 1.0);
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+// What a solid surface comes to, for the two entry points that differ only
+// in whether spec 0140's air is drawn over it. Spec 0141.
+fn a_solid_here(in: VertexOutput, through_air: bool) -> vec4<f32> {
     // **Bent and sampled before the air is tested**, per spec 0129. Both take
     // screen derivatives, and this returns early on `in.air`, which is as
     // per-fragment as a value gets: taken after the branch, Dawn refuses the
@@ -1396,10 +1397,28 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let surface = lit_surface(in, facing, read);
 
+    // **Spec 0141: and whether the air between the eye and this is drawn
+    // over it.** A pipeline answers this and not an instance, so the branch
+    // is one way for every fragment of a draw.
+    if !through_air {
+        return vec4<f32>(surface.shaded, surface.base.a);
+    }
+
     return vec4<f32>(
         through_the_air_about_you(surface.shaded, in.world_position),
         surface.base.a
     );
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return a_solid_here(in, true);
+}
+
+// The same surface with spec 0140's air left off it, per spec 0141.
+@fragment
+fn fs_airless(in: VertexOutput) -> @location(0) vec4<f32> {
+    return a_solid_here(in, false);
 }
 
 // What the sun lends a sky that takes it, per spec 0123. Nothing at all for a
