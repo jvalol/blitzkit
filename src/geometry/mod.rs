@@ -128,7 +128,19 @@ impl Geometry {
         &self.runs
     }
 
-    pub(crate) fn vertex_data(&self) -> &[vertex::Vertex] {
+    /// The corners, in the order the quads were pushed: four a quad,
+    /// top left, top right, bottom right, bottom left.
+    ///
+    /// **Public so a game can test what it drew over the frame.** The
+    /// picture tests render a scene and a camera, so nothing a game pushes
+    /// here is in a reference and a 2D effect that stopped working would
+    /// pass every one of them. Xanadu's cloud wash and its crossing seal
+    /// are both one full-window quad whose colour is the whole effect, and
+    /// reading that colour back is the only way either is held. Spec 0139.
+    ///
+    /// `Vertex` and its fields were already public, so this exposes no
+    /// layout that was not exposed; it was the reader that was shut.
+    pub fn vertex_data(&self) -> &[vertex::Vertex] {
         &self.vertex_data
     }
 
