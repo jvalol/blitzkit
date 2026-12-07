@@ -459,6 +459,9 @@ pub struct Scene {
     /// The ball of air this frame has, as its middle, its ground's reach
     /// and how far the air goes past that. Spec 0122.
     air_ball: Option<(Vec3, f32, f32)>,
+    /// The air the eye is standing in, as what a metre of it lends and how
+    /// much of it there is per metre. Spec 0140.
+    air_about: Option<(Vec3, f32)>,
     /// The sky, or whatever stands behind everything. Spec 0086.
     backdrop: Option<Backdrop>,
     /// What a game handed over once rather than every frame, per spec 0058.
@@ -626,6 +629,7 @@ impl Scene {
         self.glass.clear();
         self.lenses.clear();
         self.air_ball = None;
+        self.air_about = None;
         self.backdrop = None;
         self.turned = Turned::default();
         self.lost_its_cast = None;
@@ -911,6 +915,34 @@ impl Scene {
     /// The ball of air this frame has, if it has one. Spec 0122.
     pub fn ball_of_air(&self) -> Option<(Vec3, f32, f32)> {
         self.air_ball
+    }
+
+    /// The air between the eye and everything it is looking at. Spec 0140.
+    ///
+    /// `lends` is the colour a metre of this air gives, and `a_metre` is how
+    /// much of it there is per metre, so a surface `d` away is covered by
+    /// `1 - exp(-d * a_metre)` of `lends`. [`crate::lighting::air_covers`] is
+    /// that sum in Rust and the shader does the same arithmetic.
+    ///
+    /// **Not [`Scene::air`], which answers a different question.** That one
+    /// draws the air as a shell and integrates the column standing in front
+    /// of it, from the shell's own radius outward. Asked about an ordinary
+    /// surface it marches from that surface away through the world, which is
+    /// the air behind what you are looking at rather than the air in front.
+    ///
+    /// **And it keeps no ball**, so where the air stops is the game's to
+    /// say. A game that flies out of its own atmosphere takes `a_metre` down
+    /// to nought on the way, which is one curve it already owns, rather than
+    /// handing over a height here for the engine to own a second copy of.
+    ///
+    /// A game that never calls this is drawn exactly as it was.
+    pub fn air_about_you(&mut self, lends: Vec3, a_metre: f32) {
+        self.air_about = (a_metre > 0.0).then_some((lends, a_metre));
+    }
+
+    /// The air the eye is standing in, if this frame named any. Spec 0140.
+    pub fn the_air_about_you(&self) -> Option<(Vec3, f32)> {
+        self.air_about
     }
 
     /// Puts `mesh` behind everything else, round the eye, at whatever size
@@ -3340,6 +3372,58 @@ mod tests {
 
     /// Spec 0122: a scene given no ball of air is the scene it was.
     ///
+    /// Spec 0140: the air about the eye is named for a frame and forgotten.
+    ///
+    /// **And it is nothing until a game says so**, which is the same rule
+    /// `NOT_AIR` keeps above and for the same reason: every game that has
+    /// never heard of spec 0140 is drawn exactly as it was.
+    ///
+    /// **Two separate facts, not one.** A frame can stand inside the air
+    /// with no shell drawn, which is every frame on the ground, and can
+    /// draw the shell from outside with no air about the eye, which is
+    /// every frame from orbit. Holding both here says the two do not reach
+    /// into each other.
+    #[test]
+    fn the_air_about_the_eye_is_its_own_frame() {
+        let mut scene = Scene::new();
+
+        assert_eq!(
+            scene.the_air_about_you(),
+            None,
+            "a scene nobody asked is standing in air"
+        );
+
+        scene.air_about_you(Vec3::new(0.5, 0.6, 0.8), 0.0023);
+
+        assert_eq!(
+            scene.the_air_about_you(),
+            Some((Vec3::new(0.5, 0.6, 0.8), 0.0023))
+        );
+        assert_eq!(
+            scene.ball_of_air(),
+            None,
+            "standing in air drew a shell nobody asked for"
+        );
+
+        // nought is no air, so a game fading it out has one way to say so
+        // rather than two
+        scene.air_about_you(Vec3::ONE, 0.0);
+        assert_eq!(
+            scene.the_air_about_you(),
+            None,
+            "air at nought a metre is still air"
+        );
+
+        scene.air_about_you(Vec3::ONE, 0.001);
+        scene.reset();
+
+        assert_eq!(
+            scene.the_air_about_you(),
+            None,
+            "the air about the eye outlived its frame"
+        );
+    }
+
     /// **The control is the whole of why `NOT_AIR` is nought.** Every
     /// surface in every game carries this field, and a flag that did
     /// anything at all at its default would have moved every picture here
@@ -3574,6 +3658,7 @@ mod tests {
                 "light_blocked_by: vec4<f32>",
                 "air_ball: vec4<f32>",
                 "air_top: vec4<f32>",
+                "air_near: vec4<f32>",
                 "light_view_projection: mat4x4<f32>",
             ] {
                 assert!(
@@ -3595,6 +3680,7 @@ mod tests {
                 "light_blocked_by",
                 "air_ball",
                 "air_top",
+                "air_near",
                 "light_view_projection",
             ] {
                 let at = block.find(field).expect("the field is there");

@@ -92,6 +92,9 @@ struct Uniforms {
     air_ball: vec4<f32>,
     // x is how far the air reaches past the ground, the rest is spare
     air_top: vec4<f32>,
+    // spec 0140's air between the eye and every surface: rgb is what a
+    // metre of it lends and a is how much of it there is per metre
+    air_near: vec4<f32>,
     // world to the light's clip space, for the shadow map
     light_view_projection: mat4x4<f32>,
     // x is how many of the lamps below are real, the rest is padding
@@ -1090,6 +1093,33 @@ fn the_air_along(way: vec3<f32>, tint: vec4<f32>, on: vec3<f32>, floor: f32) -> 
 }
 
 
+// What the air between the eye and a surface does to it. Spec 0140.
+//
+// **One term, where `the_air_along` above walks sixteen.** That one answers
+// for a shell: the column standing in front of a surface at its own radius,
+// out to wherever the air ends, which crosses a lot of heights and has to be
+// marched. This one answers for the eye: the column from here to there,
+// which on any world whose air is deep against what you can see of its
+// ground is at one thickness the whole way. `lighting::air_covers` is the
+// same sum in Rust.
+//
+// **The eye is the origin**, per spec 0051, so how far off a fragment is, is
+// the length of its own position and nothing is subtracted.
+//
+// A game that never calls `Scene::air_about_you` leaves `a` at nought here
+// and this returns what it was given.
+fn through_the_air_about_you(shaded: vec3<f32>, at: vec3<f32>) -> vec3<f32> {
+    let a_metre = uniforms.air_near.a;
+
+    if a_metre <= 0.0 {
+        return shaded;
+    }
+
+    let covers = 1.0 - exp(-length(at) * a_metre);
+
+    return mix(shaded, uniforms.air_near.rgb, covers);
+}
+
 @fragment
 fn fs_cutout(in: VertexOutput) {
     // cut first, so a surface that casts a shadow casts the shape it is
@@ -1366,7 +1396,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let surface = lit_surface(in, facing, read);
 
-    return vec4<f32>(surface.shaded, surface.base.a);
+    return vec4<f32>(
+        through_the_air_about_you(surface.shaded, in.world_position),
+        surface.base.a
+    );
 }
 
 // What the sun lends a sky that takes it, per spec 0123. Nothing at all for a
@@ -1617,8 +1650,14 @@ fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
         0.0,
     ) * COMES_THROUGH;
 
+    // **And the air over it, the same as the ground round it.** A lake a
+    // kilometre off that stays sharp while its own shore goes soft reads as
+    // a hole in the haze rather than as water.
     return vec4<f32>(
-        mix(surface.shaded, given_back, glance) + through_it,
+        through_the_air_about_you(
+            mix(surface.shaded, given_back, glance) + through_it,
+            in.world_position
+        ),
         mix(through, 1.0, glance),
     );
 }

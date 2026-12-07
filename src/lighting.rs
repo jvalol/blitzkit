@@ -245,6 +245,29 @@ pub fn through_air_between(
     deep
 }
 
+/// How much of the air between the eye and a surface covers it. Spec 0140.
+///
+/// **The whole of the column in one term, where [`through_air`] walks it.**
+/// A shell's column runs from the shell out to wherever the air ends, and
+/// how thick the air is changes a lot along it, so that one is marched. This
+/// one runs from the eye to a surface, which on any world whose air is deep
+/// against what you can see of its ground is a column at one thickness: the
+/// sum of it is then `1 - exp(-d * a_metre)` exactly, and the shader spends
+/// one `exp` a fragment instead of sixteen texture reads.
+///
+/// Where that stops being true is a ray that climbs a real share of the
+/// air's own height. `the_air_about_you_is_the_column_you_walk` holds where
+/// the two part.
+///
+/// **The other copy is `through_the_air_about_you` in `mesh.wgsl`.**
+pub fn air_covers(how_far: f32, a_metre: f32) -> f32 {
+    if how_far <= 0.0 || a_metre <= 0.0 {
+        return 0.0;
+    }
+
+    1.0 - (-how_far * a_metre).exp()
+}
+
 /// How many lamps fit in the block the shader reads. See spec 0020.
 ///
 /// It was eight, which was never a number about hardware. A lamp is two vec4s,
@@ -1198,6 +1221,101 @@ mod tests {
             "the same column measured {} one way and {} the other",
             one,
             other
+        );
+    }
+
+    /// Spec 0140: where the one term stands in for the walked column, and
+    /// where it stops standing in for it.
+    ///
+    /// **Two sided, because this is an approximation and not a fact.**
+    /// [`air_covers`] holds the air at one thickness the whole way from the
+    /// eye to a surface, and the thing that makes that true is the ray
+    /// barely climbing against how deep the air is. A test that only held
+    /// the near case would pass a column that had left the atmosphere.
+    ///
+    /// The march below is the third account on purpose: the shader's loop
+    /// and `through_air_between` both walk a shell's column, which starts at
+    /// a surface and runs away from the eye, and neither can be pointed at
+    /// this one. What it walks is a straight ray from an eye at `h` over a
+    /// ball of radius `r`, sampling the same `(1 - up)^2.5` the games draw
+    /// their air by.
+    ///
+    /// Two worlds, both real: a ball 3,183 metres through, which is what
+    /// `--radius` leaves alone, and one 213,451, which is the one a game
+    /// flies over.
+    #[test]
+    fn the_air_about_you_is_the_column_you_walk() {
+        /// How much air a ray from `h` over a ball of `r` actually crosses
+        /// in `d`, where the air is `top` deep and `a_metre` thick at the
+        /// ground.
+        fn walked(r: f32, top: f32, a_metre: f32, h: f32, d: f32) -> f32 {
+            let steps = 8192;
+            let step = d / steps as f32;
+
+            (0..steps)
+                .map(|n| {
+                    let along = step * (n as f32 + 0.5);
+                    let up = ((along.hypot(r + h) - r) / top).clamp(0.0, 1.0);
+
+                    a_metre * (1.0 - up).powf(2.5) * step
+                })
+                .sum()
+        }
+
+        /// And what [`air_covers`] says it crosses, which is the thickness
+        /// at the eye all the way out.
+        fn flat(top: f32, a_metre: f32, h: f32, d: f32) -> f32 {
+            a_metre * (1.0 - (h / top).clamp(0.0, 1.0)).powf(2.5) * d
+        }
+
+        // **The near cases, where the ray climbs almost nothing.** Both are
+        // the horizon of their own world: 99.3 metres from standing height
+        // on the small one, which rises 1.55 metres over its 1,680 of air,
+        // and 5,845 from 80 metres up on the big one, which rises 80 over
+        // its 112,657. Each climbs under a thousandth of its own air.
+        for (what, r, top, a_metre, h, d) in [
+            (
+                "standing on the small world",
+                3183.1_f32,
+                1680.0_f32,
+                0.0023_f32,
+                1.55_f32,
+                99.3_f32,
+            ),
+            (
+                "80 metres over the big one",
+                213451.0,
+                112_657.0,
+                3.43e-5,
+                80.0,
+                5845.0,
+            ),
+        ] {
+            let walked = walked(r, top, a_metre, h, d);
+            let said = flat(top, a_metre, h, d);
+
+            assert!(
+                (said / walked - 1.0).abs() < 0.01,
+                "{}: the one term says {:.5} of air where walking it crosses {:.5}, which is {:.1} per cent out",
+                what,
+                said,
+                walked,
+                (said / walked - 1.0) * 100.0
+            );
+        }
+
+        // **And the far case, which is the one the near ones cannot see.**
+        // Four hundred metres up over the small world, looking two
+        // kilometres out: the ray starts a quarter of the way up that
+        // world's air and ends past half, so the air it crosses is nothing
+        // like the air at the eye.
+        let walked = walked(3183.1, 1680.0, 0.0023, 400.0, 2000.0);
+        let said = flat(1680.0, 0.0023, 400.0, 2000.0);
+
+        assert!(
+            said / walked > 1.25,
+            "a ray climbing a third of its own air came out {:.1} per cent over, so the one term is still standing in for the column and this test is holding nothing",
+            (said / walked - 1.0) * 100.0
         );
     }
 }

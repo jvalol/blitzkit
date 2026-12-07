@@ -697,7 +697,7 @@ impl Renderer {
                 &[],
                 &shadow::default_bounds(),
                 true,
-                None,
+                TheAir::default(),
             )]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -3270,7 +3270,10 @@ impl Renderer {
                 scene.spot_lights(),
                 &self.scene_bounds,
                 self.contact_shadows,
-                scene.ball_of_air(),
+                TheAir {
+                    ball: scene.ball_of_air(),
+                    about: scene.the_air_about_you(),
+                },
             )]),
         );
         self.queue.write_buffer(
@@ -5483,6 +5486,19 @@ fn point_faces(
     faces
 }
 
+/// What a frame says about air, which is two separate things. Spec 0122's
+/// ball, drawn as a shell and marched, and spec 0140's air about the eye,
+/// which is a colour and a depth per metre and no geometry at all.
+///
+/// One parameter rather than two because `SceneUniform::new` already takes
+/// everything a frame knows, and a pair that is always passed together is a
+/// pair.
+#[derive(Debug, Default, Copy, Clone)]
+struct TheAir {
+    ball: Option<(glam::Vec3, f32, f32)>,
+    about: Option<(glam::Vec3, f32)>,
+}
+
 /// The camera, the sun, the lamps and the spots, as the GPU sees them. Every field is
 /// padded out to four floats because that is how a uniform block is laid out.
 #[repr(C)]
@@ -5509,6 +5525,15 @@ struct SceneUniform {
     /// reach and the air's top are two questions that happen to have near
     /// answers, and a shared field moves both when one changes.
     air_top: [f32; 4],
+    /// The air between the eye and every surface, per spec 0140: rgb is what
+    /// a metre of it lends and a is how much of it there is per metre. An a
+    /// at or under nought is no air at all, which is every game that has not
+    /// asked for it.
+    ///
+    /// Its own field and not three spare lanes of `air_top`, which had
+    /// exactly three: a colour and a density are one fact and would have
+    /// been written across two fields that move for different reasons.
+    air_near: [f32; 4],
     /// World to the light's clip space, for the shadow map.
     light_view_projection: [f32; 16],
     /// x is how many of the lamps below are real. The rest is padding, because
@@ -5541,8 +5566,9 @@ impl SceneUniform {
         spots: &[crate::lighting::SpotLight],
         bounds: &Aabb,
         contact_shadows: bool,
-        air: Option<(glam::Vec3, f32, f32)>,
+        air: TheAir,
     ) -> Self {
+        let TheAir { ball: air, about } = air;
         // everything with a position in it is handed over relative to this,
         // per spec 0051, and every matrix that used to take a world position
         // is told where the world went by letting the eye back in first
@@ -5600,6 +5626,13 @@ impl SceneUniform {
             },
             air_top: match air {
                 Some((_, ground, top)) if ground > 0.0 => [top, 0.0, 0.0, 0.0],
+                _ => [0.0; 4],
+            },
+            // **No eye to take off and no ball to stand on.** Spec 0140 is
+            // a colour and a depth per metre, so unlike the two above it
+            // there is nothing here that moves when the camera does.
+            air_near: match about {
+                Some((lends, a_metre)) if a_metre > 0.0 => lends.extend(a_metre).to_array(),
                 _ => [0.0; 4],
             },
             light_view_projection: (shadow::light_view_projection(light.direction, bounds)
@@ -8124,11 +8157,11 @@ mod uniform_tests {
         // a uniform block wants each field on a 16 byte boundary
         assert_eq!(
             std::mem::size_of::<SceneUniform>(),
-            64 + 16 * 7 + 64 + 16 + 32 * MAX_POINT_LIGHTS + 16 + 128 * MAX_SPOT_LIGHTS + 16 + 16
+            64 + 16 * 8 + 64 + 16 + 32 * MAX_POINT_LIGHTS + 16 + 128 * MAX_SPOT_LIGHTS + 16 + 16
         );
         assert_eq!(
             std::mem::offset_of!(SceneUniform, light_view_projection),
-            176
+            192
         );
         assert_eq!(std::mem::offset_of!(SceneUniform, camera_position), 64);
         assert_eq!(std::mem::offset_of!(SceneUniform, light_direction), 80);
@@ -8139,8 +8172,10 @@ mod uniform_tests {
         // spec 0122's air, after it
         assert_eq!(std::mem::offset_of!(SceneUniform, air_ball), 144);
         assert_eq!(std::mem::offset_of!(SceneUniform, air_top), 160);
-        assert_eq!(std::mem::offset_of!(SceneUniform, point_light_count), 240);
-        assert_eq!(std::mem::offset_of!(SceneUniform, point_lights), 256);
+        // spec 0140's air about the eye, after that
+        assert_eq!(std::mem::offset_of!(SceneUniform, air_near), 176);
+        assert_eq!(std::mem::offset_of!(SceneUniform, point_light_count), 256);
+        assert_eq!(std::mem::offset_of!(SceneUniform, point_lights), 272);
 
         // everything past the lamps moves when there is room for more of them,
         // so these follow the count rather than restating it. Written out as
@@ -8148,7 +8183,7 @@ mod uniform_tests {
         // else, which is a test that fails the day the answer changes rather
         // than the day it goes wrong.
         let lamps = 32 * MAX_POINT_LIGHTS;
-        let spot_count = 256 + lamps;
+        let spot_count = 272 + lamps;
         let spots = spot_count + 16;
         let shadow = spots + 128 * MAX_SPOT_LIGHTS;
         let contact = shadow + 16;
@@ -8179,7 +8214,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
-            None,
+            TheAir::default(),
         );
 
         assert_eq!(uniform.light_color[3], 0.5);
@@ -8225,7 +8260,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
-            None,
+            TheAir::default(),
         );
 
         assert_eq!(uniform.point_light_count[0], 2);
@@ -8256,7 +8291,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
-            None,
+            TheAir::default(),
         );
 
         assert_eq!(uniform.point_light_count[0], 0);
@@ -8279,7 +8314,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
-            None,
+            TheAir::default(),
         );
 
         assert_eq!(uniform.point_light_count[0] as usize, MAX_POINT_LIGHTS);
@@ -8320,7 +8355,7 @@ mod uniform_tests {
             &spots,
             &shadow::default_bounds(),
             true,
-            None,
+            TheAir::default(),
         );
 
         assert_eq!(uniform.spot_light_count[0], 1);
@@ -8355,7 +8390,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
-            None,
+            TheAir::default(),
         );
 
         assert_eq!(uniform.point_lights[0].position_range[3], 0.0);
@@ -8388,7 +8423,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
-            None,
+            TheAir::default(),
         );
 
         assert_eq!(uniform.point_shadow[0], 2, "the count is wrong");
@@ -8410,7 +8445,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
-            None,
+            TheAir::default(),
         );
 
         assert_eq!(uniform.point_shadow, [0; 4]);
@@ -8461,7 +8496,7 @@ mod uniform_tests {
             &[],
             &shadow::default_bounds(),
             true,
-            None,
+            TheAir::default(),
         );
         // and both sides have to have moved the world the same way, per spec
         // 0051, or the slot points at a lamp standing somewhere else
