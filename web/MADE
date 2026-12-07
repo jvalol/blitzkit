@@ -11,39 +11,39 @@
 # and replaced the first time anything is remade.
 #
 # file	engine	made
-chain.js	9eff921	-	2026-12-07T12:19	-
-chain_bg.wasm	9eff921	-	2026-12-07T12:19	-
-cubes.js	9eff921	-	2026-12-07T12:19	-
-cubes_bg.wasm	9eff921	-	2026-12-07T12:19	-
-hilbert.js	9eff921	-	2026-12-07T12:19	-
-hilbert_bg.wasm	9eff921	-	2026-12-07T12:19	-
-klein.js	9eff921	-	2026-12-07T12:19	-
-klein_bg.wasm	9eff921	-	2026-12-07T12:19	-
-knot.js	9eff921	-	2026-12-07T12:19	-
-knot_bg.wasm	9eff921	-	2026-12-07T12:19	-
-load.js	9eff921	-	2026-12-07T12:19	-
-load_bg.wasm	9eff921	-	2026-12-07T12:19	-
-menger.js	9eff921	-	2026-12-07T12:19	-
-menger_bg.wasm	9eff921	-	2026-12-07T12:19	-
-poolhall.js	9eff921	poolhall@33ef97c	2026-12-07T12:19	-
-poolhall_bg.wasm	9eff921	poolhall@33ef97c	2026-12-07T12:19	-
-ripple.js	9eff921	-	2026-12-07T12:19	-
-ripple_bg.wasm	9eff921	-	2026-12-07T12:19	-
-rolling.js	9eff921	-	2026-12-07T12:19	-
-rolling_bg.wasm	9eff921	-	2026-12-07T12:19	-
-sierpinski.js	9eff921	-	2026-12-07T12:19	-
-sierpinski_bg.wasm	9eff921	-	2026-12-07T12:19	-
-slider.js	9eff921	slider@af757e4	2026-12-07T12:19	-
-slider_bg.wasm	9eff921	slider@af757e4	2026-12-07T12:19	-
-snake.js	9eff921	snake@dca7fe6	2026-12-07T12:19	-
-snake_bg.wasm	9eff921	snake@dca7fe6	2026-12-07T12:19	-
-stacking.js	9eff921	-	2026-12-07T12:19	-
-stacking_bg.wasm	9eff921	-	2026-12-07T12:19	-
-starry.js	9eff921	starry@8dd2c99	2026-12-07T12:19	-
-starry_bg.wasm	9eff921	starry@8dd2c99	2026-12-07T12:19	-
-teapot.js	9eff921	-	2026-12-07T12:19	-
-teapot_bg.wasm	9eff921	-	2026-12-07T12:19	-
-tunnel.js	9eff921	-	2026-12-07T12:19	-
-tunnel_bg.wasm	9eff921	-	2026-12-07T12:19	-
-xanadu.js	9eff921	xanadu@05078ae	2026-12-07T12:19	3b353f63:games/cairn/media/screenshot.png games/carom/media/screenshot.png games/cascada/media/screenshot.png games/lantern/media/screenshot.png games/marble/media/screenshot.png games/monty/media/screenshot.png games/pong/media/screenshot.png games/poolhall/media/screenshot.png games/securitysweep/media/screenshot.png games/slider/media/screenshot.png games/snake/media/screenshot.png games/starry/media/screenshot.png games/tessera/media/screenshot.png
-xanadu_bg.wasm	9eff921	xanadu@05078ae	2026-12-07T12:19	3b353f63:games/cairn/media/screenshot.png games/carom/media/screenshot.png games/cascada/media/screenshot.png games/lantern/media/screenshot.png games/marble/media/screenshot.png games/monty/media/screenshot.png games/pong/media/screenshot.png games/poolhall/media/screenshot.png games/securitysweep/media/screenshot.png games/slider/media/screenshot.png games/snake/media/screenshot.png games/starry/media/screenshot.png games/tessera/media/screenshot.png
+chain.js	288de74	-	2026-12-07T16:00	-
+chain_bg.wasm	288de74	-	2026-12-07T16:00	-
+cubes.js	288de74	-	2026-12-07T16:00	-
+cubes_bg.wasm	288de74	-	2026-12-07T16:00	-
+hilbert.js	288de74	-	2026-12-07T16:00	-
+hilbert_bg.wasm	288de74	-	2026-12-07T16:00	-
+klein.js	288de74	-	2026-12-07T16:00	-
+klein_bg.wasm	288de74	-	2026-12-07T16:00	-
+knot.js	288de74	-	2026-12-07T16:00	-
+knot_bg.wasm	288de74	-	2026-12-07T16:00	-
+load.js	288de74	-	2026-12-07T16:00	-
+load_bg.wasm	288de74	-	2026-12-07T16:00	-
+menger.js	288de74	-	2026-12-07T16:00	-
+menger_bg.wasm	288de74	-	2026-12-07T16:00	-
+poolhall.js	288de74	poolhall@33ef97c	2026-12-07T16:00	-
+poolhall_bg.wasm	288de74	poolhall@33ef97c	2026-12-07T16:00	-
+ripple.js	288de74	-	2026-12-07T16:00	-
+ripple_bg.wasm	288de74	-	2026-12-07T16:00	-
+rolling.js	288de74	-	2026-12-07T16:00	-
+rolling_bg.wasm	288de74	-	2026-12-07T16:00	-
+sierpinski.js	288de74	-	2026-12-07T16:00	-
+sierpinski_bg.wasm	288de74	-	2026-12-07T16:00	-
+slider.js	288de74	slider@af757e4	2026-12-07T16:00	-
+slider_bg.wasm	288de74	slider@af757e4	2026-12-07T16:00	-
+snake.js	288de74	snake@dca7fe6	2026-12-07T16:00	-
+snake_bg.wasm	288de74	snake@dca7fe6	2026-12-07T16:00	-
+stacking.js	288de74	-	2026-12-07T16:00	-
+stacking_bg.wasm	288de74	-	2026-12-07T16:00	-
+starry.js	288de74	starry@8dd2c99	2026-12-07T16:00	-
+starry_bg.wasm	288de74	starry@8dd2c99	2026-12-07T16:00	-
+teapot.js	288de74	-	2026-12-07T16:00	-
+teapot_bg.wasm	288de74	-	2026-12-07T16:00	-
+tunnel.js	288de74	-	2026-12-07T16:00	-
+tunnel_bg.wasm	288de74	-	2026-12-07T16:00	-
+xanadu.js	288de74	xanadu@a77241e	2026-12-07T16:00	3b353f63:games/cairn/media/screenshot.png games/carom/media/screenshot.png games/cascada/media/screenshot.png games/lantern/media/screenshot.png games/marble/media/screenshot.png games/monty/media/screenshot.png games/pong/media/screenshot.png games/poolhall/media/screenshot.png games/securitysweep/media/screenshot.png games/slider/media/screenshot.png games/snake/media/screenshot.png games/starry/media/screenshot.png games/tessera/media/screenshot.png
+xanadu_bg.wasm	288de74	xanadu@a77241e	2026-12-07T16:00	3b353f63:games/cairn/media/screenshot.png games/carom/media/screenshot.png games/cascada/media/screenshot.png games/lantern/media/screenshot.png games/marble/media/screenshot.png games/monty/media/screenshot.png games/pong/media/screenshot.png games/poolhall/media/screenshot.png games/securitysweep/media/screenshot.png games/slider/media/screenshot.png games/snake/media/screenshot.png games/starry/media/screenshot.png games/tessera/media/screenshot.png
