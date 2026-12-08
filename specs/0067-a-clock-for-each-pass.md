@@ -112,8 +112,8 @@ wrong, and `every_pass_of_a_frame_is_timed` fails if a pass stops writing.
 - No pass claims more than the frame it is part of, which is what catches
   a pair taken from two different
   frames. — `clock::tests::no_pass_is_longer_than_the_frame`
-- A pass with more in it costs more: the mesh pass of a scene with a
-  thousand boxes beats the mesh pass of a scene with
+- A pass with more in it costs more: the mesh pass of a scene with four
+  thousand boxes beats the mesh pass of the same scene with
   one. — `clock::tests::a_heavier_pass_reads_heavier`
 - A device that will not time a frame, or a machine with no adapter, skips
   rather than failing. — `clock::tests::the_gpu_says_how_long_it_took`
@@ -121,6 +121,28 @@ wrong, and `every_pass_of_a_frame_is_timed` fails if a pass stops writing.
 The criterion this spec was written with, that the passes add up to about
 the frame, is gone. They do not add up, for the reason above, and a test
 that asserted it would have been a test asserting something false.
+
+**And the heavier-pass criterion was measuring the wrong thing**, found
+2026-12-08 when it failed four runs in five on an idle machine. It held
+`a-lit-box-casts-its-shadow` against `a-thousand-boxes`, two shots
+composed to be looked at, so they differed in the camera and the floor and
+how much of the frame was sky as well as in how many boxes were in them.
+The mesh pass is paid for in shaded pixels before it is paid for in
+instances, and the lit box is a close-up that fills the frame, so it read
+heavier than a thousand distant ones. Every time, and rightly.
+
+It is one scene at two instance counts now, with the camera and the floor
+held. That alone was not enough: one reading of a mesh pass is worth
+nothing here, the same scene timed nine times giving 0.00004 to 0.00176, a
+spread of forty-four to one. Noise only ever adds, so the minima are the
+signal and they come out clean and in order, 0.0000396 for one box,
+0.0000433 for ten, 0.0000555 for a hundred, 0.000112 for a thousand and
+0.000284 for four thousand. The test takes the best of five interleaved
+rounds of each, interleaved because whichever scene is built first pays
+the device's warm-up, and compares one against four thousand rather than
+against a thousand because a 7.2-fold gap survives a round that misses its
+floor where a 2.8-fold one does not. Fifteen runs in fifteen, and a clock
+wired to report one number fails it every time.
 
 ### Verified by hand
 

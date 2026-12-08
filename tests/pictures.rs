@@ -1430,14 +1430,49 @@ mod clock {
         ///
         /// A clock that reports a plausible number for everything is a
         /// clock nobody can tell from a constant.
+        ///
+        /// **One camera and one floor, and the boxes are the only thing
+        /// that differs.** This held `a-lit-box-casts-its-shadow` against
+        /// `a-thousand-boxes` and failed four runs in five on an idle
+        /// machine, always the same way round: a thousand boxes read
+        /// 0.00013 and one read 0.00023. Both are true. The mesh pass is
+        /// paid for in shaded pixels before it is paid for in instances,
+        /// the lit box is a close-up that fills the frame, and the
+        /// thousand is a distant scatter under a lot of sky. More in the
+        /// pass was never what those two differed by, and the years it
+        /// passed were luck.
         #[test]
         fn a_heavier_pass_reads_heavier() {
-            let (Some((few, _)), Some((many, _))) = (
-                timed("a-lit-box-casts-its-shadow"),
-                timed("a-thousand-boxes"),
-            ) else {
-                return;
+            /// How many boxes the heavy scene carries, and how many times
+            /// each scene is timed. Both are read off the measurements in
+            /// the note below rather than picked.
+            const MANY: usize = 4000;
+            const ROUNDS: usize = 5;
+
+            let eye = |camera: &mut Camera| {
+                camera.position = vec3(0.0, 9.0, 26.0);
+                camera.look_at(Vec3::ZERO);
             };
+            let ground = |scene: &mut Scene, meshes: &Meshes| {
+                scene.light.direction = vec3(-0.8, -0.9, 0.5).normalize();
+                scene.push_colored(
+                    meshes.floor,
+                    &Transform::at(Vec3::ZERO).with_scale(vec3(60.0, 1.0, 60.0)),
+                    vec4(0.6, 0.6, 0.62, 1.0),
+                );
+            };
+            let boxes = |scene: &mut Scene, meshes: &Meshes, how_many: usize| {
+                for n in 0..how_many {
+                    let n = n as f32;
+
+                    scene.push_colored(
+                        meshes.cube,
+                        &Transform::at(vec3((n * 0.7).sin() * 18.0, 0.5, (n * 0.31).cos() * 18.0)),
+                        vec4(0.8, 0.5, 0.3, 1.0),
+                    );
+                }
+            };
+
             let mesh = |passes: &[(&'static str, f32)]| {
                 passes
                     .iter()
@@ -1445,12 +1480,51 @@ mod clock {
                     .map(|(_, seconds)| *seconds)
                     .expect("a mesh pass")
             };
+            let cost = |how_many: usize| {
+                timed_scene(
+                    |scene, meshes| {
+                        ground(scene, meshes);
+                        boxes(scene, meshes, how_many);
+                    },
+                    eye,
+                )
+                .map(|(passes, _)| mesh(&passes))
+            };
+
+            // **Interleaved, and the best of several.** One reading is
+            // worth nothing here. The same scene timed nine times gave
+            // 0.00004 to 0.00176, a spread of forty-four to one, and the
+            // noise only ever adds: the minima came out clean and in
+            // order, 0.0000396 for one box, 0.0000433 for ten, 0.0000555
+            // for a hundred, 0.000112 for a thousand and 0.000284 for
+            // four thousand. So what is compared is the floor each
+            // reaches, and they are interleaved because whichever is
+            // built first pays the device's warm-up.
+            //
+            // **One against four thousand and not against a thousand.**
+            // The gap wanted to be bigger than a reading that misses its
+            // floor. A thousand is 2.8 times one, which a single unlucky
+            // round clears; four thousand is 7.2 times, and a round has
+            // to be seven times its own floor to beat it.
+            let mut few = f32::INFINITY;
+            let mut many = f32::INFINITY;
+
+            for _ in 0..ROUNDS {
+                let (Some(one), Some(lots)) = (cost(1), cost(MANY)) else {
+                    return;
+                };
+
+                few = few.min(one);
+                many = many.min(lots);
+            }
 
             assert!(
-                mesh(&many) > mesh(&few),
-                "a thousand boxes cost {} and one cost {}",
-                mesh(&many),
-                mesh(&few)
+                many > few,
+                "{} boxes cost {} and one cost {}, best of {} rounds each",
+                MANY,
+                many,
+                few,
+                ROUNDS
             );
         }
 
@@ -1459,6 +1533,23 @@ mod clock {
         fn timed(name: &str) -> Option<(Vec<(&'static str, f32)>, f32)> {
             let shots = shots();
             let shot = shots.iter().find(|shot| shot.name == name)?;
+
+            timed_scene(shot.scene, shot.camera)
+        }
+
+        /// The same, for a scene written here rather than one of `shots`.
+        ///
+        /// **Because two shots are never a fair pair.** A shot is composed
+        /// to be looked at, so two of them differ in the camera, the floor
+        /// and how much of the frame is sky as well as in whatever the test
+        /// meant to vary. `a_heavier_pass_reads_heavier` compared a
+        /// close-up of one box against a distant field of a thousand and
+        /// read the close-up as heavier, every time, because the mesh pass
+        /// is paid for in shaded pixels and the close-up filled the frame.
+        fn timed_scene(
+            scene_of: impl FnOnce(&mut Scene, &Meshes),
+            camera_of: impl FnOnce(&mut Camera),
+        ) -> Option<(Vec<(&'static str, f32)>, f32)> {
             let mut renderer = pollster::block_on(Renderer::offscreen(WIDE, TALL))?;
 
             if !renderer.times_frames() {
@@ -1477,11 +1568,11 @@ mod clock {
             let geometry = Geometry::new();
             let text = TextRenderer::new();
 
-            (shot.scene)(&mut scene, &meshes);
+            scene_of(&mut scene, &meshes);
 
             let mut camera = Camera::new();
 
-            (shot.camera)(&mut camera);
+            camera_of(&mut camera);
             renderer.set_camera(camera);
 
             let mut said = None;
