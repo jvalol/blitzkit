@@ -460,12 +460,47 @@ pub fn sampling() -> wgpu::SamplerDescriptor<'static> {
 }
 
 impl Renderer {
+    /// How wide the thing being drawn into is, in pixels of it.
+    ///
+    /// The surface's own count, which on a 2x display is twice the points
+    /// across the window measures. Right for anything sized to the
+    /// framebuffer: a depth texture, the text atlas's view, a viewport. For
+    /// laying anything out, see [`Renderer::in_points`]. Spec 0142.
     pub fn width(&self) -> f32 {
         self.config.width as f32
     }
 
+    /// How tall it is, in pixels of it. See [`Renderer::width`].
     pub fn height(&self) -> f32 {
         self.config.height as f32
+    }
+
+    /// How many pixels of the surface one point covers, per spec 0142.
+    ///
+    /// The window's, which on a Mac's built-in display is 2 and on an
+    /// ordinary monitor is 1. Fractional on a Windows machine set to 150%,
+    /// and whatever `devicePixelRatio` says in a browser.
+    ///
+    /// **One, when there is no window.** A renderer drawing into a texture
+    /// is the picture tests, and a picture is its own pixels: nothing about
+    /// somebody's monitor should move a blessed frame. Spec 0062's
+    /// `offscreen` passes no window, so this is the one place that answer
+    /// is decided.
+    ///
+    /// Asked of the window each time rather than kept, so a window dragged
+    /// from the laptop's screen to a monitor needs nothing remembered.
+    pub fn scale_factor(&self) -> f32 {
+        scale_of(self.window.as_deref())
+    }
+
+    /// How big the thing being drawn into is in points, which is the unit a
+    /// game places text and quads in. Spec 0142.
+    ///
+    /// This is what `initialize` and `resized` are handed, and what the quad
+    /// shader divides a position by. The one place the division is written,
+    /// because seven callers wanted it.
+    pub fn in_points(&self) -> (f32, f32) {
+        in_points_of(self.width(), self.height(), self.scale_factor())
     }
 
     pub async fn new(
@@ -677,9 +712,13 @@ impl Renderer {
             surface.configure(&device, &config);
         }
 
+        // Not through `Renderer::scale_factor`, because `self` is not built
+        // yet. Spec 0142.
+        let scale = scale_of(window.as_deref());
+
         let screen_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Screen Uniform"),
-            contents: bytemuck::cast_slice(&screen_size(&config)),
+            contents: bytemuck::cast_slice(&screen_size(&config, scale)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let screen_bind_group_layout =
@@ -694,7 +733,8 @@ impl Renderer {
         });
 
         let mut camera = Camera::new();
-        camera.set_viewport(config.width as f32, config.height as f32);
+        let (across, down) = in_points_of(config.width as f32, config.height as f32, scale);
+        camera.set_viewport(across, down);
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Scene Uniform"),
             contents: bytemuck::cast_slice(&[SceneUniform::new(
@@ -2040,7 +2080,8 @@ impl Renderer {
         // wall as an ordinary poster and seeing content in it, which is the
         // measurement four guesses had been standing in for.
         let mut looking = *camera;
-        looking.set_viewport(self.config.width as f32, self.config.height as f32);
+        let (across, down) = self.in_points();
+        looking.set_viewport(across, down);
 
         let colour = std::mem::replace(&mut self.colour, into.colour);
         let depth = std::mem::replace(&mut self.depth, into.depth);
@@ -2869,8 +2910,8 @@ impl Renderer {
     /// Games move the camera through this. It takes effect on the next frame.
     pub fn set_camera(&mut self, camera: Camera) {
         self.camera = camera;
-        self.camera
-            .set_viewport(self.config.width as f32, self.config.height as f32);
+        let (across, down) = self.in_points();
+        self.camera.set_viewport(across, down);
     }
 
     pub(crate) fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
@@ -2884,11 +2925,7 @@ impl Renderer {
         if let Some(surface) = &self.surface {
             surface.configure(&self.device, &self.config);
         }
-        self.queue.write_buffer(
-            &self.screen_buffer,
-            0,
-            bytemuck::cast_slice(&screen_size(&self.config)),
-        );
+        self.rescaled();
         self.depth = depth::DepthTexture::new(
             &self.device,
             self.config.width,
@@ -2906,11 +2943,31 @@ impl Renderer {
         // this one
         self.scene_depth_bind_group =
             scene_depth_group(&self.device, &self.scene_depth_layout, &self.depth);
-        self.camera.set_viewport(self.width(), self.height());
         self.text_brush
             .resize_view(self.width(), self.height(), &self.queue);
         self.plain_brush
             .resize_view(self.width(), self.height(), &self.queue);
+    }
+
+    /// Everything that is measured in points rather than pixels, said again.
+    /// Spec 0142.
+    ///
+    /// **Its own step, because the scale moves on its own.** A window dragged
+    /// to a monitor with a different scale gets a new surface size and a new
+    /// scale, which `resize` covers; a display whose scale the player changes
+    /// under a window that stays the size it was gets only the second. Both
+    /// paths end here, so neither has its own copy of what the scale touches.
+    ///
+    /// The brushes' views are not here: those are the target's pixels, which
+    /// is a surface size and not a scale.
+    pub(crate) fn rescaled(&mut self) {
+        self.queue.write_buffer(
+            &self.screen_buffer,
+            0,
+            bytemuck::cast_slice(&screen_size(&self.config, self.scale_factor())),
+        );
+        let (across, down) = self.in_points();
+        self.camera.set_viewport(across, down);
     }
 
     pub fn render(&mut self, scene: &Scene, geometry: &Geometry, text_renderer: &TextRenderer) {
@@ -3376,6 +3433,9 @@ impl Renderer {
         let mut plain_wanted = false;
 
         if let Frame::Screen(text_renderer) = frame {
+            // Read before the brushes are borrowed, per spec 0142.
+            let scale = self.scale_factor();
+
             // One brush a face, each given only its own lines. A brush handed
             // nothing still has to be queued, or it keeps last frame's.
             for (face, brush) in [
@@ -3386,7 +3446,7 @@ impl Renderer {
                     .render_texts
                     .iter()
                     .filter(|text| text.face == face)
-                    .map(text_section)
+                    .map(|text| text_section(text, scale))
                     .collect();
 
                 if face == Face::Plain {
@@ -6555,9 +6615,41 @@ fn uniform_bind_group_layout(
     })
 }
 
-/// The screen size uniform the quad shader converts pixel positions with.
-fn screen_size(config: &wgpu::SurfaceConfiguration) -> [f32; 4] {
-    [config.width as f32, config.height as f32, 0.0, 0.0]
+/// How many pixels of a surface one point covers, per spec 0142.
+///
+/// Written out here rather than only on `Renderer`, because `made` wants the
+/// answer before there is a `Renderer` to ask and two spellings of one
+/// question come apart. A window that answers nothing usable, which is a
+/// nought or a NaN out of a platform nobody here runs, is a window with a
+/// pixel to the point.
+fn scale_of(window: Option<&Window>) -> f32 {
+    window
+        .map(|window| window.scale_factor() as f32)
+        .filter(|scale| scale.is_finite() && *scale > 0.0)
+        .unwrap_or(1.0)
+}
+
+/// A surface's own pixel count as the points a game lays out in, per spec
+/// 0142.
+///
+/// One line, and written out because five callers wanted it: the uniform the
+/// quad shader divides by, the size a game is handed, the camera's viewport in
+/// `made`, and `Renderer::in_points` for the other two. Divided in five
+/// places it would be five accounts of one conversion.
+fn in_points_of(width: f32, height: f32, scale: f32) -> (f32, f32) {
+    (width / scale, height / scale)
+}
+
+/// The screen size uniform the quad shader converts a quad's position with.
+///
+/// **In points, not pixels, per spec 0142.** `quad.wgsl` divides a position
+/// by this, so writing the surface's own count here is what made a quad mean
+/// pixels; writing the points across makes the same shader mean points, and
+/// the shader did not have to change at all.
+fn screen_size(config: &wgpu::SurfaceConfiguration, scale: f32) -> [f32; 4] {
+    let (across, down) = in_points_of(config.width as f32, config.height as f32, scale);
+
+    [across, down, 0.0, 0.0]
 }
 
 /// The mesh shader, built for however many samples the device gave.
@@ -6769,7 +6861,19 @@ const FOCUS_INDENT: &str = "  ";
 /// instead of disappearing.
 const DIMMED: f32 = 0.6;
 
-fn text_section(text: &RenderText) -> Section<'_> {
+/// One line, ready for the brush, with its points turned into the pixels
+/// `wgpu_text` places glyphs in. Spec 0142.
+///
+/// **The brush is the one thing that cannot be told the unit.** A quad's
+/// position is divided by a uniform this engine writes, so points were a
+/// number change and no shader change. `wgpu_text` rasterises a glyph at the
+/// size it is handed and puts it at the screen position it is handed, both in
+/// the target's own pixels, so here the multiplication is written out.
+///
+/// Bounds come along, since they are a width a line wraps at and a game gives
+/// them in the same unit as everything else. An unbounded line is infinite,
+/// and infinity times two is infinity.
+fn text_section(text: &RenderText, scale: f32) -> Section<'_> {
     let layout = Layout::default().h_align(if text.centered {
         HorizontalAlign::Center
     } else {
@@ -6788,8 +6892,8 @@ fn text_section(text: &RenderText) -> Section<'_> {
     };
 
     let mut section = Section::default()
-        .with_screen_position((text.position.x, text.position.y))
-        .with_bounds((text.bounds.x, text.bounds.y))
+        .with_screen_position((text.position.x * scale, text.position.y * scale))
+        .with_bounds((text.bounds.x * scale, text.bounds.y * scale))
         .with_layout(layout);
 
     if text.selectable {
@@ -6798,13 +6902,17 @@ fn text_section(text: &RenderText) -> Section<'_> {
         } else {
             FOCUS_INDENT
         };
-        section = section.add_text(Text::new(prefix).with_color(color).with_scale(text.size));
+        section = section.add_text(
+            Text::new(prefix)
+                .with_color(color)
+                .with_scale(text.size * scale),
+        );
     }
 
     section.add_text(
         Text::new(&text.text)
             .with_color(color)
-            .with_scale(text.size),
+            .with_scale(text.size * scale),
     )
 }
 
@@ -6831,10 +6939,101 @@ mod text_tests {
         section.text.iter().map(|t| t.text).collect()
     }
 
+    /// A line the game placed in points reaches the brush in the target's
+    /// own pixels, per spec 0142.
+    #[test]
+    fn a_line_is_placed_and_sized_in_points() {
+        let mut line = item(false, false);
+        line.position = glam::vec2(40.0, 30.0);
+        line.bounds = glam::vec2(300.0, 90.0);
+
+        let section = text_section(&line, 2.0);
+
+        assert_eq!(
+            section.screen_position,
+            (80.0, 60.0),
+            "a point is two pixels on a 2x screen, so the corner moves with it"
+        );
+        assert_eq!(
+            section.bounds,
+            (600.0, 180.0),
+            "the width a line wraps at is a width, so it comes along"
+        );
+        assert_eq!(
+            section.text[0].scale.y, 64.0,
+            "and 32 points of letter is 64 pixels of letter"
+        );
+    }
+
+    /// The control for the one above: a screen that is one pixel to a point
+    /// is every screen this engine drew for before spec 0142, and nothing
+    /// about it may move.
+    #[test]
+    fn one_point_to_one_pixel_changes_nothing() {
+        let mut line = item(false, false);
+        line.position = glam::vec2(40.0, 30.0);
+        line.bounds = glam::vec2(300.0, 90.0);
+
+        let section = text_section(&line, 1.0);
+
+        assert_eq!(section.screen_position, (40.0, 30.0));
+        assert_eq!(section.bounds, (300.0, 90.0));
+        assert_eq!(section.text[0].scale.y, 32.0);
+    }
+
+    /// What the whole of spec 0142 is for: one layout, written once, looks
+    /// the same on a laptop's screen and on the monitor beside it.
+    ///
+    /// Both windows are the same size to the game, 1728 by 1084 points. One
+    /// has that many pixels and the other has twice as many in each
+    /// direction. A line a quarter of the way across has to land a quarter
+    /// of the way across either surface, and be the same fraction of its
+    /// height.
+    #[test]
+    fn the_same_point_lands_in_the_same_place_on_either_screen() {
+        let mut line = item(false, false);
+        line.position = glam::vec2(432.0, 271.0);
+
+        let across_of = |pixels: f32, scale: f32| {
+            let section = text_section(&line, scale);
+            let (points, _) = in_points_of(pixels, pixels, scale);
+
+            (
+                section.screen_position.0 / pixels,
+                section.text[0].scale.y / pixels,
+                points,
+            )
+        };
+
+        let ordinary = across_of(1728.0, 1.0);
+        let retina = across_of(3456.0, 2.0);
+
+        assert_eq!(ordinary, retina);
+        assert_eq!(ordinary.2, 1728.0, "and both are 1728 points wide");
+    }
+
+    /// An unbounded line stays unbounded, whatever it is multiplied by.
+    #[test]
+    fn a_line_with_no_bound_keeps_having_none() {
+        let line = item(false, false);
+
+        assert!(text_section(&line, 2.0).bounds.0.is_infinite());
+    }
+
+    /// The points across a surface, which is the uniform `quad.wgsl`
+    /// divides by.
+    #[test]
+    fn a_surface_is_fewer_points_than_pixels_when_a_point_is_several() {
+        assert_eq!(in_points_of(3456.0, 2168.0, 2.0), (1728.0, 1084.0));
+        // the control: one to one, which is what a picture and an ordinary
+        // monitor both are
+        assert_eq!(in_points_of(3456.0, 2168.0, 1.0), (3456.0, 2168.0));
+    }
+
     #[test]
     fn plain_text_is_left_alone() {
         let title = item(false, false);
-        let section = text_section(&title);
+        let section = text_section(&title, 1.0);
 
         assert_eq!(words(&section), vec!["Play"]);
         assert_eq!(colors(&section), vec![[1.0, 1.0, 1.0, 1.0]]);
@@ -6846,13 +7045,13 @@ mod text_tests {
         let mut title = item(false, false);
         title.focused = true;
 
-        assert_eq!(words(&text_section(&title)), vec!["Play"]);
+        assert_eq!(words(&text_section(&title, 1.0)), vec!["Play"]);
     }
 
     #[test]
     fn a_selectable_item_is_dimmed() {
         let dim = item(true, false);
-        let section = text_section(&dim);
+        let section = text_section(&dim, 1.0);
 
         for color in colors(&section) {
             assert_eq!(color[0], DIMMED, "red");
@@ -6864,7 +7063,7 @@ mod text_tests {
     #[test]
     fn the_focused_item_is_not_dimmed() {
         let focused = item(true, true);
-        let section = text_section(&focused);
+        let section = text_section(&focused, 1.0);
 
         for color in colors(&section) {
             assert_eq!(color[..3], [1.0, 1.0, 1.0], "full colour");
@@ -6876,7 +7075,7 @@ mod text_tests {
         let mut half = item(true, false);
         half.color = glam::vec4(1.0, 1.0, 1.0, 0.5);
 
-        for color in colors(&text_section(&half)) {
+        for color in colors(&text_section(&half, 1.0)) {
             assert_eq!(color[3], 0.5, "alpha is untouched");
         }
     }
@@ -6884,7 +7083,7 @@ mod text_tests {
     #[test]
     fn the_focused_item_carries_a_caret() {
         let focused = item(true, true);
-        let section = text_section(&focused);
+        let section = text_section(&focused, 1.0);
 
         assert_eq!(words(&section), vec![FOCUS_CARET, "Play"]);
     }
@@ -6892,7 +7091,7 @@ mod text_tests {
     #[test]
     fn an_unfocused_item_is_indented_to_match() {
         let unfocused = item(true, false);
-        let section = text_section(&unfocused);
+        let section = text_section(&unfocused, 1.0);
 
         assert_eq!(words(&section), vec![FOCUS_INDENT, "Play"]);
     }
@@ -6909,7 +7108,7 @@ mod text_tests {
         let sizes: Vec<f32> = [item(true, true), item(true, false), item(false, false)]
             .iter()
             .flat_map(|t| {
-                text_section(t)
+                text_section(t, 1.0)
                     .text
                     .iter()
                     .map(|p| p.scale.x)
@@ -8611,6 +8810,31 @@ mod uniform_tests {
 #[cfg(test)]
 mod asked {
     use super::*;
+
+    /// A picture is its own pixels, per spec 0142.
+    ///
+    /// The guard on every blessed frame in this project. The overlay is
+    /// measured in points now, and a point is as many pixels as the window
+    /// says; a renderer drawing into a texture has no window to ask, so it
+    /// answers one, and nothing about the machine a test runs on can move
+    /// what a reference picture holds.
+    ///
+    /// Its control is the arithmetic next door in `text_tests`: at any other
+    /// scale these two would differ.
+    #[test]
+    fn a_picture_has_a_point_to_a_pixel() {
+        let Some(renderer) = pollster::block_on(Renderer::offscreen(200, 100)) else {
+            return;
+        };
+
+        assert_eq!(renderer.scale_factor(), 1.0);
+        assert_eq!(renderer.in_points(), (200.0, 100.0));
+        assert_eq!(
+            renderer.in_points(),
+            (renderer.width(), renderer.height()),
+            "and the two units are the same one here"
+        );
+    }
 
     /// Every answer that is not a frame to draw into.
     fn no_frame() -> [wgpu::CurrentSurfaceTexture; 4] {

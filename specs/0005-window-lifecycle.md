@@ -11,7 +11,7 @@ A game gets told about the window it lives in, and controls when the program end
 
 `start(title, game)` opens one window with that title and runs until the game
 quits. The window is created when the application starts, which is also when
-`initialize` runs, with the starting size in physical pixels.
+`initialize` runs, with the starting size in points, per spec 0142.
 
 `resized` is called after the window changes size, with the new size. It is not
 called while the window is minimized, because the size is zero then and a surface

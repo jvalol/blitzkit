@@ -11,7 +11,7 @@ wants to click on something in the world does the projection arithmetic itself.
 
 ## Behavior
 
-**`Camera::ray_through(cursor) -> Ray`.** The cursor is in physical pixels with
+**`Camera::ray_through(cursor) -> Ray`.** The cursor is in points, per spec 0142, with
 the origin at the window's top-left and y pointing down, which is where spec
 0001 puts everything and where spec 0013 reports it. What comes back is the
 `Ray` spec 0014 already casts, so pointing at a thing is this followed by a ray

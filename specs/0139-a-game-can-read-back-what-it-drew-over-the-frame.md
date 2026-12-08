@@ -12,7 +12,7 @@ can see it.
 
 `Geometry::vertex_data` is public. It hands out the corners in the order the
 quads were pushed, four to a quad, and `Vertex` carries each one's position
-in physical pixels, its colour, and where in its texture it sits.
+in points, per spec 0142, its colour, and where in its texture it sits.
 
 **Nothing an engine test can reach holds this.** `picture::drawn_looks_right`
 takes a scene and a camera, so a reference picture is the 3D half and only

@@ -96,7 +96,25 @@ impl From<&ElementState> for ButtonState {
     }
 }
 
+/// Where the cursor is, in the points a game laid its overlay out in. Spec
+/// 0142.
+///
+/// The window system reports a cursor in the surface's own pixels, and what a
+/// game does with a cursor is compare it against something it placed: a
+/// button it drew, or a ray through the picture. So it is converted on the way
+/// in, at the one place, rather than every game remembering to.
+pub fn cursor_points(position: winit::dpi::PhysicalPosition<f64>, scale: f32) -> Vec2 {
+    vec2(position.x as f32 / scale, position.y as f32 / scale)
+}
+
 /// A scroll in pixels, whatever units the mouse reported.
+///
+/// **Not in points, and that is on purpose.** Spec 0142 put the overlay in
+/// points because a position is compared against a layout. A scroll is not a
+/// position: cairn and cascada are the only games that read it and both zoom
+/// a camera by it, so dividing it here would change how far one notch of a
+/// wheel moves and nothing else. `SCROLL_LINE_HEIGHT` is the same kind of
+/// number and is likewise left alone.
 pub fn scroll_pixels(delta: &MouseScrollDelta) -> Vec2 {
     match delta {
         MouseScrollDelta::LineDelta(x, y) => vec2(x * SCROLL_LINE_HEIGHT, y * SCROLL_LINE_HEIGHT),
@@ -169,12 +187,14 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_is_in_screen_pixels() {
-        // the same space quads and text use, per spec 0001, so a game can
+    fn the_cursor_is_in_the_points_a_game_laid_out_in() {
+        // the same space quads and text use, per spec 0142, so a game can
         // compare the cursor against what it drew without converting
         let position = winit::dpi::PhysicalPosition::new(120.0_f64, 45.0_f64);
-        let cursor = vec2(position.x as f32, position.y as f32);
 
-        assert_eq!(cursor, vec2(120.0, 45.0));
+        assert_eq!(cursor_points(position, 2.0), vec2(60.0, 22.5));
+        // the control: a screen with a pixel to the point, where this is the
+        // identity it was before spec 0142
+        assert_eq!(cursor_points(position, 1.0), vec2(120.0, 45.0));
     }
 }

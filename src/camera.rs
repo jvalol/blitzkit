@@ -214,7 +214,7 @@ pub struct Camera {
     /// `None` for every camera but a mirror's, and a camera with none has
     /// exactly the projection it had before this existed.
     clip: Option<Vec4>,
-    /// The window, in physical pixels, kept in step by the renderer.
+    /// The window, in points, kept in step by the renderer. Spec 0142.
     ///
     /// The size and not only its ratio: a cursor cannot be turned back into a
     /// position in the picture without knowing how big the picture is.
@@ -241,7 +241,7 @@ impl Camera {
         self.viewport.x / self.viewport.y
     }
 
-    /// The window the camera is drawing into, in physical pixels.
+    /// The window the camera is drawing into, in points.
     pub fn viewport(&self) -> Vec2 {
         self.viewport
     }
@@ -471,7 +471,7 @@ impl Camera {
 
     /// The ray a cursor points along, per spec 0025.
     ///
-    /// `cursor` is in physical pixels from the window's top left with y going
+    /// `cursor` is in points from the window's top left with y going
     /// down, which is where spec 0001 puts everything and where spec 0013
     /// reports it.
     ///

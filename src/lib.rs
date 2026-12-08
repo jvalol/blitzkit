@@ -136,7 +136,11 @@ pub trait Game {
     fn mouse_wheel(&mut self, delta: Vec2) {}
     fn is_quitting(&self) -> bool;
     fn focus_changed(&mut self, focus: bool);
-    /// Called after the window changes size, with the new size in physical pixels.
+    /// Called after the window changes size, with the new size in points.
+    ///
+    /// Also when the window's scale changes under it without its pixel count
+    /// moving, which is a window dragged to a screen that counts points
+    /// differently. Spec 0142.
     /// Not called while the window is minimized.
     #[allow(unused_variables)]
     fn resized(&mut self, window_size: (f32, f32)) {}
@@ -1474,11 +1478,17 @@ fn wanted(window: &Window) -> winit::dpi::PhysicalSize<u32> {
 ///
 /// So the canvas is asked, every frame, rather than winit being waited on.
 /// Times the pixel ratio, so a retina screen gets the sharpness it has.
+///
+/// **The ratio through winit, which is the same number the overlay is scaled
+/// by.** This read `devicePixelRatio` off the page itself, and spec 0142 then
+/// wanted it again for text and quads. `Window::scale_factor` on this target
+/// is that call and nothing else, so one of them is the number and the other
+/// was a second account of it.
 #[cfg(target_arch = "wasm32")]
 fn wanted(window: &Window) -> winit::dpi::PhysicalSize<u32> {
     use winit::platform::web::WindowExtWebSys;
 
-    let ratio = web_sys::window().map_or(1.0, |page| page.device_pixel_ratio());
+    let ratio = window.scale_factor();
 
     match window.canvas() {
         Some(canvas) => {
@@ -1900,7 +1910,11 @@ impl ApplicationHandler for App {
                 self.game.process_mouse(input);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let at = vec2(position.x as f32, position.y as f32);
+                // In points, per spec 0142, because what a game does with this
+                // is compare it against where it put something. cairn and
+                // cascada hand it to `Camera::ray_through`, whose viewport is
+                // in points for the same reason.
+                let at = mouse::cursor_points(position, running.renderer.scale_factor());
 
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(recording) = self.recording.as_mut() {
@@ -1923,9 +1937,22 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(physical_size) => {
                 if physical_size.width > 0 && physical_size.height > 0 {
                     running.renderer.resize(physical_size);
-                    self.game
-                        .resized((running.renderer.width(), running.renderer.height()));
+                    self.game.resized(running.renderer.in_points());
                 }
+            }
+            // A window dragged to a screen of another scale, or a scale the
+            // player changes under a window that keeps its size. Spec 0142.
+            //
+            // The new factor is read off the window rather than taken from the
+            // event, because `rescaled` is also the path `resize` takes and
+            // one of them asking the window and the other being told is two
+            // accounts of one number. Both platforms this runs on have
+            // already moved the window's own answer by the time this arrives:
+            // AppKit updates `backingScaleFactor` before the delegate is
+            // called, and a browser's `devicePixelRatio` is never stale.
+            WindowEvent::ScaleFactorChanged { .. } => {
+                running.renderer.rescaled();
+                self.game.resized(running.renderer.in_points());
             }
             WindowEvent::Focused(focused) => {
                 self.game.focus_changed(focused);
@@ -1995,7 +2022,7 @@ impl App {
             &mut geometry,
             &mut text_renderer,
             &sound_system,
-            (renderer.width(), renderer.height()),
+            renderer.in_points(),
         );
 
         self.running = Some(Running {
@@ -2056,8 +2083,7 @@ impl App {
         // act on.
         let _ = running.window.request_inner_size(size);
         running.renderer.resize(size);
-        self.game
-            .resized((running.renderer.width(), running.renderer.height()));
+        self.game.resized(running.renderer.in_points());
     }
 }
 

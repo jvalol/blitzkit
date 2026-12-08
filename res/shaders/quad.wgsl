@@ -1,5 +1,9 @@
 struct Screen {
-    // Window size in physical pixels. zw is padding.
+    // Window size in points, per spec 0142. zw is padding.
+    //
+    // This said pixels and the arithmetic did not change: what the engine
+    // writes here decides what a position below means, so the points across
+    // make these two lines read points.
     size: vec4<f32>,
 };
 
@@ -16,7 +20,7 @@ struct VertexOutput {
     @location(1) uv: vec2<f32>,
 };
 
-// Positions are in pixels with the origin at the top-left and y pointing down,
+// Positions are in points with the origin at the top-left and y pointing down,
 // the same space text is drawn in.
 @vertex
 fn vs_main(

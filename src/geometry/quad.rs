@@ -1,6 +1,6 @@
 use crate::renderer::scene::TextureId;
 
-/// A rectangle in physical pixels: `position` is its center, measured from the
+/// A rectangle in points, per spec 0142: `position` is its center, measured from the
 /// window's top-left corner with y pointing down, and `size` is its full width and height.
 ///
 /// `color` is linear RGBA in the 0 to 1 range, and defaults to opaque white.

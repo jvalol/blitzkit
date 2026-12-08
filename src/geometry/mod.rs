@@ -1,7 +1,13 @@
 //! The 2D half: coloured quads a game pushes each frame, and their vertices.
 //!
-//! Positions are in physical pixels with the origin at the top left and y going
-//! down. See `specs/0001-pixel-coordinates.md` and `0006-quad-color.md`.
+//! Positions are in points with the origin at the top left and y going down.
+//! See `specs/0142-the-overlay-is-measured-in-points.md`, which took that unit
+//! off the surface's own pixels, `0001-pixel-coordinates.md` for everything
+//! else about the system, and `0006-quad-color.md`.
+//!
+//! A point is a pixel on an ordinary monitor and two on a Mac's built-in
+//! screen. Nothing here has to know which: the renderer writes the points
+//! across into the uniform `quad.wgsl` divides by.
 
 pub mod quad;
 pub mod vertex;

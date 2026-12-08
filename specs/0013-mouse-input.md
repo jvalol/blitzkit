@@ -16,7 +16,7 @@ kinds, because they answer different questions.
 **Buttons.** `MouseInput` carries a `MouseButton` (left, right, middle, back,
 forward, or another by number) and whether it was pressed or released.
 
-**The cursor.** Its position in physical pixels, origin top-left, the same space
+**The cursor.** Its position in points, per spec 0142, origin top-left, the same space
 as quads and text per spec 0001. A game can compare it against anything it drew
 without converting.
 
@@ -47,7 +47,7 @@ what the mouse did.
 - A press carries pressed, a release carries released. — `mouse::tests::carries_button_state`
 - A line scroll becomes pixels. — `mouse::tests::line_scrolling_becomes_pixels`
 - A pixel scroll passes through unchanged. — `mouse::tests::pixel_scrolling_passes_through`
-- The cursor position is in the same pixels as quads and text. — `mouse::tests::the_cursor_is_in_screen_pixels`
+- The cursor position is in the same points as quads and text. — `mouse::tests::the_cursor_is_in_the_points_a_game_laid_out_in`
 
 ### Verified by hand
 
