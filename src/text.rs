@@ -426,6 +426,15 @@ mod tests {
             .iter()
             .zip(cut.levels[0].pixels.as_chunks::<4>().0)
         {
+            // **Where the letter is, and not where it is not.** A stencil
+            // has transparent texels and `TextureData` bleeds colour into
+            // those so the sampler has nothing black to blend toward, so
+            // what lies under the gaps is no longer the nought the sign
+            // carries there. What this test is about is the letters.
+            if other[3] == 0 {
+                continue;
+            }
+
             assert_eq!(
                 (one[0], one[1], one[2]),
                 (other[0], other[1], other[2]),

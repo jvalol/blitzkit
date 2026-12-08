@@ -51,6 +51,7 @@ impl TextureData {
         };
 
         let mut data = Self { levels: vec![base] };
+        data.bleed();
         data.build_mips();
         data
     }
@@ -107,6 +108,105 @@ impl TextureData {
 
     pub fn mip_level_count(&self) -> u32 {
         self.levels.len() as u32
+    }
+
+    /// Spreads the colour of what is there into what is not, leaving every
+    /// alpha exactly where it was.
+    ///
+    /// **Because the sampler blends colour and alpha the same way and they
+    /// do not mean the same thing.** A cut-out texture stores the gaps as a
+    /// transparent black, and a bilinear read anywhere near the edge of a
+    /// shape mixes that black into the colour: it comes back dark, and its
+    /// alpha comes back part way down but often still over `CUTOUT`, so the
+    /// dark is drawn. Every leaf in xanadu's crowns wore a black outline
+    /// from it, and where a leaf's edge ran along the view it drew as a dark
+    /// line reaching out past the crown into the sky. Measured on one of
+    /// those: a texel reading 48 where the leaf it came from is 118.
+    ///
+    /// Spec 0011's sampler is the engine's and not a game's to change, and
+    /// this is the half of the problem that can be answered before the GPU
+    /// ever sees it: give the transparent texels the colour of what is
+    /// beside them and there is no black left to blend toward.
+    ///
+    /// **Sixteen passes at most**, each spreading the colour one texel
+    /// further. Bilinear reaches one texel past an edge, and `halve` weights
+    /// its colour by alpha so the levels below carry the right colour
+    /// anyway; sixteen is well past what either needs, and it is a bound, so
+    /// a large and mostly empty picture cannot turn this into a walk across
+    /// the whole of it once per texel of its width.
+    ///
+    /// A texture with no transparency has nothing to spread into and leaves
+    /// on the first pass, which is all but a handful of these.
+    fn bleed(&mut self) {
+        let level = self
+            .levels
+            .first_mut()
+            .expect("there is always a base level");
+        let (width, height) = (level.width as i64, level.height as i64);
+        let mut lit: Vec<bool> = level
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|texel| texel[3] > 0)
+            .collect();
+
+        for _ in 0..16 {
+            let mut filled: Vec<(usize, [u8; 3])> = Vec::new();
+
+            for y in 0..height {
+                for x in 0..width {
+                    let at = (y * width + x) as usize;
+
+                    if lit[at] {
+                        continue;
+                    }
+
+                    let mut total = [0u32; 3];
+                    let mut count = 0u32;
+
+                    for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                        let (nx, ny) = (x + dx, y + dy);
+
+                        if nx < 0 || nx >= width || ny < 0 || ny >= height {
+                            continue;
+                        }
+
+                        let beside = (ny * width + nx) as usize;
+
+                        if !lit[beside] {
+                            continue;
+                        }
+
+                        for (channel, sum) in total.iter_mut().enumerate() {
+                            *sum += level.pixels[beside * 4 + channel] as u32;
+                        }
+
+                        count += 1;
+                    }
+
+                    if let Some(first) = total[0].checked_div(count) {
+                        filled.push((
+                            at,
+                            [
+                                first as u8,
+                                (total[1] / count) as u8,
+                                (total[2] / count) as u8,
+                            ],
+                        ));
+                    }
+                }
+            }
+
+            if filled.is_empty() {
+                return;
+            }
+
+            for (at, colour) in filled {
+                level.pixels[at * 4..at * 4 + 3].copy_from_slice(&colour);
+                lit[at] = true;
+            }
+        }
     }
 
     /// Halves the image until it is one pixel. Without this, a textured floor
@@ -418,6 +518,36 @@ mod tests {
         let result = TextureData::from_bytes(b"this is not an image");
 
         assert!(result.is_err(), "bad bytes should be an error, not a panic");
+    }
+
+    /// What a leaf's edge is: a texel that is there beside texels that are
+    /// not. The sampler blends colour and alpha together, so the gaps have
+    /// to carry the leaf's own colour or every edge reads dark.
+    #[test]
+    fn a_gap_takes_the_colour_of_what_is_beside_it() {
+        let grey = 118;
+        let mut pixels = vec![0u8; 3 * 3 * 4];
+
+        // the middle one, and nothing else
+        pixels[4 * 4..4 * 4 + 4].copy_from_slice(&[grey, grey, grey, 255]);
+
+        let texture = TextureData::from_pixels(3, 3, pixels);
+        let base = &texture.levels[0];
+
+        for (at, texel) in base.pixels.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(
+                texel[0], grey,
+                "texel {} is {} where the only colour in the picture is {}",
+                at, texel[0], grey
+            );
+        }
+
+        // and not one alpha moved, which is the shape of the thing
+        for (at, texel) in base.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let want = if at == 4 { 255 } else { 0 };
+
+            assert_eq!(texel[3], want, "texel {} is {} alpha", at, texel[3]);
+        }
     }
 
     /// What xanadu's leaf is: a quarter covered, and that quarter a grey of
