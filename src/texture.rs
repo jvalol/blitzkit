@@ -124,7 +124,21 @@ impl TextureData {
     }
 }
 
-/// A box filter: each pixel is the average of the four above it.
+/// A box filter: each pixel is the average of the four above it, with the
+/// colour weighted by how much of each of those four is there at all.
+///
+/// **The weight is the whole of it.** A texture that is mostly nothing
+/// stores that nothing as a transparent black, and a straight average over
+/// all four channels mixes those blacks into the colour. Measured on
+/// xanadu's leaf, which is a grey of 118 where it is a leaf and empty
+/// elsewhere: every level below the first came out at 31, the same leaf at
+/// a quarter of the light. The alpha was right all the way down, holding
+/// at 0.321 of the texture covered, so the shape of the thing was never in
+/// question. Only its colour, which went dark the moment anything was far
+/// enough away to take a smaller level.
+///
+/// A texture with no transparency in it has every weight at 255 and so is
+/// the plain mean it always was, which is all but a handful of these.
 fn halve(level: &MipLevel) -> MipLevel {
     let width = (level.width / 2).max(1);
     let height = (level.height / 2).max(1);
@@ -132,20 +146,38 @@ fn halve(level: &MipLevel) -> MipLevel {
 
     for y in 0..height {
         for x in 0..width {
-            for channel in 0..4 {
-                let mut total = 0u32;
-                let mut count = 0u32;
-
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let four: Vec<usize> = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                .iter()
+                .map(|(dx, dy)| {
                     let sx = (x * 2 + dx).min(level.width - 1);
                     let sy = (y * 2 + dy).min(level.height - 1);
-                    let index = ((sy * level.width + sx) * 4 + channel) as usize;
-                    total += level.pixels[index] as u32;
-                    count += 1;
-                }
+                    ((sy * level.width + sx) * 4) as usize
+                })
+                .collect();
 
-                pixels.push((total / count) as u8);
+            let covered: u32 = four.iter().map(|at| level.pixels[at + 3] as u32).sum();
+
+            for channel in 0..3 {
+                let weighted: u32 = four
+                    .iter()
+                    .map(|at| level.pixels[at + channel] as u32 * level.pixels[at + 3] as u32)
+                    .sum();
+
+                // **And a plain mean where nothing is there**, because a
+                // weighted mean of four nothings is a division by nought.
+                // What colour is stored under a wholly transparent texel
+                // is nobody's business, but it has to be some number.
+                let colour = weighted.checked_div(covered).unwrap_or_else(|| {
+                    four.iter()
+                        .map(|at| level.pixels[at + channel] as u32)
+                        .sum::<u32>()
+                        / 4
+                });
+
+                pixels.push(colour as u8);
             }
+
+            pixels.push((covered / 4) as u8);
         }
     }
 
@@ -386,5 +418,34 @@ mod tests {
         let result = TextureData::from_bytes(b"this is not an image");
 
         assert!(result.is_err(), "bad bytes should be an error, not a panic");
+    }
+
+    /// What xanadu's leaf is: a quarter covered, and that quarter a grey of
+    /// its own. The level below it has to be the same grey at a quarter of
+    /// the alpha, and not a quarter of the grey.
+    #[test]
+    fn a_mip_keeps_the_colour_of_what_is_actually_there() {
+        let grey = 118;
+        let pixels = vec![
+            grey, grey, grey, 255, // the one texel that is a leaf
+            0, 0, 0, 0, //
+            0, 0, 0, 0, //
+            0, 0, 0, 0, //
+        ];
+
+        let smaller = halve(&MipLevel {
+            width: 2,
+            height: 2,
+            pixels,
+        });
+
+        assert_eq!(
+            smaller.pixels[0], grey,
+            "the colour is the leaf's own, not the leaf mixed with three nothings"
+        );
+        assert_eq!(
+            smaller.pixels[3], 63,
+            "and the alpha still says a quarter of it is there"
+        );
     }
 }
