@@ -1320,7 +1320,15 @@ impl Scene {
         shininess: f32,
         glow: f32,
     ) {
-        self.push_giving_off(mesh, TextureId::WHITE, transform, color, shininess, glow);
+        self.push_giving_off(
+            mesh,
+            TextureId::WHITE,
+            transform,
+            color,
+            shininess,
+            glow,
+            Cut::WHOLE,
+        );
     }
 
     /// The same with a picture on it, for a light whose shape is in a
@@ -1343,11 +1351,36 @@ impl Scene {
         shininess: f32,
         glow: f32,
     ) {
-        self.push_giving_off(mesh, texture, transform, color, shininess, glow);
+        self.push_giving_off(mesh, texture, transform, color, shininess, glow, Cut::WHOLE);
     }
 
-    /// What both of the above are, so that one place decides which bracket
+    /// A surface with light of its own that is also cut by its own alpha.
+    ///
+    /// **Because the two were not available together.** Spec 0145. A thing
+    /// lit from inside takes [`push_glowing_textured`] and a thing eaten
+    /// away by its picture takes [`push_cut`], and anything wanting both
+    /// had to pick. What asked is xanadu's foam: a sheet whose brightness
+    /// is each bubble's own light baked into the paint, which has to
+    /// dissolve into the water at its edge rather than stop on a line, and
+    /// the only per-fragment handle on how far through that dissolve a
+    /// place is, is which draw it came in.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_glowing_cut(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        shininess: f32,
+        glow: f32,
+        cut: Cut,
+    ) {
+        self.push_giving_off(mesh, texture, transform, color, shininess, glow, cut);
+    }
+
+    /// What all of the above are, so that one place decides which bracket
     /// a thing with light of its own goes in.
+    #[allow(clippy::too_many_arguments)]
     fn push_giving_off(
         &mut self,
         mesh: MeshId,
@@ -1356,6 +1389,7 @@ impl Scene {
         color: Vec4,
         shininess: f32,
         glow: f32,
+        cut: Cut,
     ) {
         let into = if self.into_reflections {
             &mut self.reflected
@@ -1365,6 +1399,7 @@ impl Scene {
 
         let mut instance = Instance::new(transform, color, shininess);
         instance.glow = glow;
+        instance.cut = cut;
 
         into.entry((mesh, texture, TextureId::FLAT, TextureId::FLAT))
             .or_default()
@@ -3221,6 +3256,52 @@ mod tests {
     /// **And 96 and not 92, since spec 0144.** Depth in a bump map is one
     /// float and the alternative was a second texture binding on every
     /// pipeline, which is a far worse trade than four bytes an instance.
+    /// Spec 0145: a surface can give off light and be cut by its own
+    /// alpha in the one draw.
+    ///
+    /// **Against the plain glowing push and not against nothing.** That
+    /// one carries `Cut::WHOLE`, which passes the picture's alpha through
+    /// untouched, so a test that only read the glow would pass whether or
+    /// not the cut had arrived.
+    #[test]
+    fn a_surface_can_give_off_light_and_be_cut_at_once() {
+        let mut scene = Scene::new();
+        let at = Transform::at(Vec3::ZERO);
+        let eaten = Cut { at: 0.4, over: 0.1 };
+
+        scene.push_glowing_cut(MeshId(0), TextureId(1), &at, Vec4::ONE, 60.0, 0.7, eaten);
+        scene.push_glowing_textured(MeshId(0), TextureId(1), &at, Vec4::ONE, 60.0, 0.7);
+
+        let drawn = &scene.instances[&(MeshId(0), TextureId(1), TextureId::FLAT, TextureId::FLAT)];
+
+        assert_eq!(drawn.len(), 2, "both pushes should land in the one bracket");
+        assert_eq!(drawn[0].glow, 0.7, "the cut one lost its glow");
+        assert_eq!(drawn[0].cut.at, eaten.at, "the cut did not arrive");
+        assert_eq!(
+            drawn[0].cut.over, eaten.over,
+            "the cut's width did not arrive"
+        );
+
+        // and the plain one is untouched, so this is the cut and not the push
+        assert_eq!(drawn[1].glow, 0.7);
+        assert_eq!(drawn[1].cut.at, Cut::WHOLE.at, "the plain push grew a cut");
+        assert_eq!(
+            drawn[1].cut.over,
+            Cut::WHOLE.over,
+            "the plain push grew a cut"
+        );
+
+        // half of a picture's alpha is gone at the middle of that cut
+        let one = &drawn[0];
+        assert!(one.cuts(0.35) <= 0.0, "something below the cut survived it");
+        assert!(one.cuts(0.55) >= 1.0, "something above the cut was eaten");
+        assert!(
+            (one.cuts(0.45) - 0.5).abs() < 0.01,
+            "the middle of the cut reads {}, not a half",
+            one.cuts(0.45)
+        );
+    }
+
     #[test]
     fn an_instance_is_small() {
         // four tightly packed columns, a color, a shininess, a strength, a
