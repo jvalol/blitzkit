@@ -412,6 +412,8 @@ struct VertexOutput {
     /// to turn back into a fraction. This is the undivided one, so glass
     /// samples by `xy / w` and does not care how big anything is.
     @location(5) clip: vec4<f32>,
+    /// How deep this surface's height field runs, in metres. Spec 0144.
+    @location(12) relief: f32,
 };
 
 // Per vertex: the mesh. Per instance: where it goes, what color it is, and how
@@ -432,6 +434,7 @@ fn vs_main(
     @location(11) cut: vec2<f32>,
     @location(12) air: f32,
     @location(13) sun: f32,
+    @location(14) relief: f32,
 ) -> VertexOutput {
     // **The eye comes off here and not on the CPU.** An instance is written
     // where it stands, so a kept run can be written once and drawn for as
@@ -455,6 +458,7 @@ fn vs_main(
     out.cut = cut;
     out.air = air;
     out.sun = sun;
+    out.relief = relief;
     out.clip = out.clip_position;
     return out;
 }
@@ -1166,40 +1170,153 @@ struct Lit {
 // defined in uniform control flow, so reading them after a return on a
 // per-fragment test is a frame built out of whatever the neighbouring
 // fragment happened to be doing.
-fn bent(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    // **Along a y that runs up the picture, which is not the y the
-    // derivative is taken along.** The usual snippet for this frame is
-    // written for OpenGL, whose window y points up, and this engine's
-    // points down. Taken straight across, both axes of the frame come out
-    // negated, which is the bump map turned half a turn about the normal:
-    // a bend asked for along +u arrives along -u, and a height field read
-    // through it is lit as its own negative. Wrong since 277a12a, where
-    // this was written, and found 2026-11-22 by
-    // `bumps::tests::a_bump_leans_the_normal_the_way_its_channels_say`:
-    // a street of domes lit as a street of hollows still reads as a
-    // cobbled street, so there was nothing to see.
+// The surface's own frame at this fragment, which spec 0110's `bent` built
+// inline and spec 0144 also needs.
+//
+// `tangent` and `bitangent` are along u and along v, in metres, so their
+// lengths say what one unit of each is worth in the world. `ok` is false
+// where the uv does not change across the screen, which leaves a frame of
+// nothing and a normal built from it would be noise.
+struct Frame {
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    along: vec2<f32>,
+    ok: bool,
+};
+
+// **Along a y that runs up the picture, which is not the y the derivative is
+// taken along.** The usual snippet for this frame is written for OpenGL,
+// whose window y points up, and this engine's points down. Taken straight
+// across, both axes come out negated, which is the map turned half a turn
+// about the normal. Wrong since 277a12a and found 2026-11-22 by
+// `bumps::tests::a_bump_leans_the_normal_the_way_its_channels_say`.
+//
+// **The derivatives are taken here and nowhere under a branch.** They are
+// only defined in uniform control flow, so a caller has to reach this while
+// all its lanes are still together.
+fn frame_of(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> Frame {
     let along_x = dpdx(world);
     let along_y = -dpdy(world);
     let uv_x = dpdx(uv);
     let uv_y = -dpdy(uv);
 
-    let bump = textureSample(bump_texture, surface_sampler, uv).xyz * 2.0 - 1.0;
+    let across_y = cross(along_y, normal);
+    let across_x = cross(normal, along_x);
+    let tangent = across_y * uv_x.x + across_x * uv_y.x;
+    let bitangent = across_y * uv_x.y + across_x * uv_y.y;
+    let along = vec2<f32>(dot(tangent, tangent), dot(bitangent, bitangent));
+
+    var out: Frame;
+    out.tangent = tangent;
+    out.bitangent = bitangent;
+    out.along = along;
+    out.ok = along.x > 0.0 && along.y > 0.0;
+    return out;
+}
+
+// How many steps the ray takes through the height field. Spec 0144.
+//
+// **Fixed, and walked whether or not it needs them all.** A loop that stops
+// when it has crossed the surface is the same picture for a third of the
+// cost, and it is a loop whose length is per fragment: every texture read
+// after it would be in non-uniform control flow, which is why every sample
+// below names its own gradients.
+const RELIEF_STEPS: i32 = 16;
+
+// Where a slanted ray actually meets a surface with depth, as a texture
+// coordinate. Spec 0144.
+//
+// **The other copy is `Instance::relief_shift` in `scene.rs`**, which is the
+// arithmetic alone so that it can be asked questions without a GPU.
+//
+// The ray enters the height field at the top and walks down it. At each step
+// it has gone a little further along the surface and a little deeper, and the
+// field has a height at the place it has reached: the first step where the
+// ray is lower than the field is the step that has crossed it, and the
+// crossing is between that step and the one before. Reading the two and
+// walking between them is what keeps the shift smooth, since sixteen steps
+// over a bubble is four texels and a stair of four texels is a stair you can
+// see.
+//
+// `grads` are the gradients of the unshifted uv, taken by the caller while
+// its lanes were together, because every read in here is under a loop.
+fn relieved(in: VertexOutput, normal: vec3<f32>, frame: Frame, grads: vec4<f32>) -> vec2<f32> {
+    if in.relief <= 0.0 || !frame.ok {
+        return in.uv;
+    }
+
+    let towards = normalize(-in.world_position);
+    let up = dot(towards, normal);
+
+    // edge-on or behind: the shift runs away to nothing useful, and a
+    // surface you cannot see does not need its depth
+    if up < 0.08 {
+        return in.uv;
+    }
+
+    let along = sqrt(frame.along);
+    // the whole shift, if the ray went all the way to the bottom
+    let across = vec2<f32>(
+        dot(towards, frame.tangent) / along.x,
+        dot(towards, frame.bitangent) / along.y
+    );
+    let furthest = -across * (in.relief / up) / along;
+    let step = furthest / f32(RELIEF_STEPS);
+
+    var walked = vec2<f32>(0.0);
+    var ray = 1.0;
+    var field = textureSampleGrad(bump_texture, surface_sampler, in.uv, grads.xy, grads.zw).a;
+    var was_ray = ray;
+    var was_field = field;
+
+    for (var n = 0; n < RELIEF_STEPS; n = n + 1) {
+        if ray <= field {
+            break;
+        }
+
+        was_ray = ray;
+        was_field = field;
+        walked = walked + step;
+        ray = ray - 1.0 / f32(RELIEF_STEPS);
+        field = textureSampleGrad(
+            bump_texture, surface_sampler, in.uv + walked, grads.xy, grads.zw
+        ).a;
+    }
+
+    // between the step that crossed and the one before it
+    let now = field - ray;
+    let before = was_field - was_ray;
+    let how = clamp(now / max(now - before, 1e-5), 0.0, 1.0);
+
+    return in.uv + walked - step * how;
+}
+
+fn bent(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    return bent_at(
+        normal,
+        frame_of(normal, world, uv),
+        uv,
+        vec4<f32>(dpdx(uv), dpdy(uv))
+    );
+}
+
+// The same, with the frame already built and the picture read somewhere other
+// than under the pixel. Spec 0144.
+//
+// **Bent at where the ray met the surface and not at where the pixel is.**
+// A relief map that moves the colour and leaves the light where it was is
+// two surfaces in one: the shading says the bump is here and the picture
+// says it is there, and at a slant they part by more than a bubble.
+fn bent_at(normal: vec3<f32>, frame: Frame, uv: vec2<f32>, grads: vec4<f32>) -> vec3<f32> {
+    let bump = textureSampleGrad(
+        bump_texture, surface_sampler, uv, grads.xy, grads.zw
+    ).xyz * 2.0 - 1.0;
 
     // the flat pixel, which is what all but a handful of draws bind
     if abs(bump.x) < 0.01 && abs(bump.y) < 0.01 {
         return normal;
     }
-
-    let across_y = cross(along_y, normal);
-    let across_x = cross(normal, along_x);
-    let tangent = across_y * uv_x.x + across_x * uv_y.x;
-    let bitangent = across_y * uv_x.y + across_x * uv_y.y;
-
-    // a uv that does not change across the screen leaves a frame of nothing,
-    // and a normal built out of it would be noise
-    let along_u = dot(tangent, tangent);
-    let along_v = dot(bitangent, bitangent);
-    if along_u <= 0.0 || along_v <= 0.0 {
+    if !frame.ok {
         return normal;
     }
 
@@ -1211,8 +1328,8 @@ fn bent(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     // channel came through at a seventh of what it asked for and the street
     // read flat.
     return normalize(
-        tangent * (bump.x * inverseSqrt(along_u))
-            + bitangent * (bump.y * inverseSqrt(along_v))
+        frame.tangent * (bump.x * inverseSqrt(frame.along.x))
+            + frame.bitangent * (bump.y * inverseSqrt(frame.along.y))
             + normal * bump.z
     );
 }
@@ -1387,9 +1504,17 @@ fn a_solid_here(in: VertexOutput, through_air: bool) -> vec4<f32> {
     // So an air fragment pays for one texture fetch it throws away. The
     // alternative is an entry point of its own, which is what this file does
     // for water and for glass; the air is not worth a pipeline yet.
-    let facing = bent(normalize(in.normal), in.world_position, in.uv);
+    //
+    // **And the gradients with them**, per spec 0144: every read inside the
+    // relief march is under a loop whose length is per fragment, so each
+    // names the gradients of the uv this fragment came in with.
+    let facing_normal = normalize(in.normal);
+    let grads = vec4<f32>(dpdx(in.uv), dpdy(in.uv));
+    let frame = frame_of(facing_normal, in.world_position, in.uv);
+    let uv = relieved(in, facing_normal, frame, grads);
+    let facing = bent_at(facing_normal, frame, uv, grads);
     // the instance color tints what is sampled rather than replacing it
-    let read = textureSample(surface_texture, surface_sampler, in.uv);
+    let read = textureSampleGrad(surface_texture, surface_sampler, uv, grads.xy, grads.zw);
 
     if in.air > 0.0 {
         return the_air_here(in);

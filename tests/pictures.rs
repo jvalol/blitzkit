@@ -1850,3 +1850,129 @@ mod bumps {
         }
     }
 }
+
+/// Spec 0144: a surface whose picture does not lie in its own plane.
+mod relief {
+    pub mod tests {
+        use super::super::*;
+
+        /// How big the floor is, in metres.
+        ///
+        /// **Small, because the shift is in metres and the texture is in
+        /// uv.** One unit of u is this wide, so a relief of half a metre on
+        /// a floor of two moves the reading by up to a quarter of the
+        /// picture. On the 200 metre floor the bump tests use it would move
+        /// it by a quarter of a per cent, which is a test that passes on
+        /// rounding.
+        const FLOOR: f32 = 2.0;
+
+        /// How deep the height field runs, in metres.
+        const DEEP: f32 = 0.5;
+
+        /// A floor that is black over the half of u where the height field
+        /// stands high, and white over the half where it has fallen away.
+        ///
+        /// Two texels and not two hundred: what is being asked is where the
+        /// boundary between them lands, and a boundary is as sharp either
+        /// way.
+        fn split(renderer: &mut Renderer) -> TextureId {
+            renderer.add_texture(&blitzkit::texture::TextureData::from_pixels(
+                2,
+                1,
+                vec![0, 0, 0, 255, 255, 255, 255, 255],
+            ))
+        }
+
+        /// The same split as a height: the black half is the top of the
+        /// field and the white half is the bottom of it.
+        ///
+        /// **Flat in red and green**, so spec 0110 leaves the normal alone
+        /// and every level that moves in the frame moved because the
+        /// picture was read somewhere else, not because the light was.
+        fn steps(renderer: &mut Renderer) -> TextureId {
+            renderer.add_texture(&blitzkit::texture::TextureData::from_pixels(
+                2,
+                1,
+                vec![128, 128, 255, 255, 128, 128, 255, 0],
+            ))
+        }
+
+        /// Draws that floor from off to one side along u, at `relief`
+        /// metres of depth.
+        fn floor_at(renderer: &mut Renderer, relief: f32) -> Picture {
+            let mesh = renderer.add_mesh(&MeshData::plane());
+            let face = split(renderer);
+            let height = steps(renderer);
+            let mut scene = Scene::new();
+
+            scene.light.direction = vec3(0.0, -1.0, 0.0);
+            scene.push_in_relief(
+                mesh,
+                face,
+                height,
+                &Transform::at(Vec3::ZERO).with_scale(vec3(FLOOR, 1.0, FLOOR)),
+                vec4(1.0, 1.0, 1.0, 1.0),
+                0.0,
+                relief,
+            );
+
+            let mut camera = Camera::new();
+
+            // off along +u and low, so the ray crosses the field at a slant
+            // and has a long way to travel through it
+            camera.position = vec3(1.9, 0.75, 0.0);
+            camera.look_at(Vec3::ZERO);
+            renderer.set_camera(camera);
+
+            renderer.picture(&scene, &Geometry::new(), &TextRenderer::new())
+        }
+
+        /// What share of the frame is nearer white than black.
+        fn pale(picture: &Picture) -> f32 {
+            let pixels = picture.pixels.as_chunks::<4>().0;
+            let bright = pixels.iter().filter(|p| p[0] > 128).count();
+
+            bright as f32 / pixels.len().max(1) as f32
+        }
+
+        /// Spec 0144: depth in a bump map moves where a slanted ray reads
+        /// the picture, and a normal map cannot.
+        ///
+        /// **The one thing that tells a relief map from a bump map.** Spec
+        /// 0110 bends the light and leaves the picture exactly where the
+        /// quad put it, so a painted dome slides with the surface instead
+        /// of against it. Jake, of xanadu's foam, 2026-12-09: *bubbles
+        /// still look like texture on the water without their own volume.*
+        ///
+        /// Looked at from the near side of the high half, the high half
+        /// stands over the low one and hides some of it, so there is less
+        /// of the pale half in the frame than when the two lie in one
+        /// plane. With no relief at all the frame must be the one the
+        /// engine has always drawn.
+        #[test]
+        fn depth_in_a_bump_map_moves_where_a_slanted_ray_reads_a_picture() {
+            let Some(mut renderer) = pollster::block_on(Renderer::offscreen(WIDE, TALL)) else {
+                eprintln!("no adapter here, so nothing was drawn");
+                return;
+            };
+
+            let flat = pale(&floor_at(&mut renderer, 0.0));
+            let deep = pale(&floor_at(&mut renderer, DEEP));
+
+            assert!(
+                flat > 0.05 && flat < 0.95,
+                "the instrument needs both halves in shot, and it read {}",
+                flat
+            );
+            assert!(
+                deep + 0.02 < flat,
+                "a floor with {} m of relief showed {} of its low half \
+                 against {} with none, so the ray read the picture in the \
+                 same place either way",
+                DEEP,
+                deep,
+                flat
+            );
+        }
+    }
+}

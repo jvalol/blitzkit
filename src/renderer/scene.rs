@@ -141,6 +141,35 @@ pub struct Instance {
     /// fragment either way, so this says nothing about a solid surface,
     /// which is the same bargain `air` strikes.
     pub sun: f32,
+    /// How deep the height field in this surface's bump map runs, in metres.
+    /// Spec 0144.
+    ///
+    /// **Because a bump map has no depth and a bubble needs one.** Spec
+    /// 0110 bends the normal, which tells the light where a surface faces
+    /// and tells the eye nothing about where it is: a painted dome is lit
+    /// as a dome and sits in exactly the plane of the quad, so it slides
+    /// with the surface instead of against it and reads as paint. Jake, of
+    /// xanadu's foam, 2026-12-09: *bubbles still look like texture on the
+    /// water without their own volume.*
+    ///
+    /// What this does is move where the surface is read. A ray that comes
+    /// in at a slant enters the height field at one place and meets its
+    /// surface at another, so the texel you see is not the texel under
+    /// your pixel, and the two part further the more edge-on you are.
+    /// That parting is the whole of what reads as depth, and it is the one
+    /// thing a normal map cannot do.
+    ///
+    /// The height is the bump map's alpha, which spec 0110 does not read,
+    /// so a surface gets depth by writing one more channel of a texture it
+    /// already has rather than by binding another.
+    ///
+    /// **In metres and not in texture units**, so a game says how deep its
+    /// relief is in the world it built, and the same picture on a wall and
+    /// on a pebble says the same thing about both.
+    ///
+    /// Nought is no relief at all, which is what every surface in every
+    /// game had before this, so not one pixel moved when the term arrived.
+    pub relief: f32,
 }
 
 unsafe impl bytemuck::Pod for Instance {}
@@ -233,7 +262,8 @@ impl Instance {
             10 => Float32,
             11 => Float32x2,
             12 => Float32,
-            13 => Float32
+            13 => Float32,
+            14 => Float32
         ],
     };
 
@@ -269,6 +299,10 @@ impl Instance {
     /// A sky the sun is in rather than on, which is spec 0086 and is every
     /// sky this engine drew before spec 0123.
     pub const NO_SUN: f32 = 0.0;
+
+    /// A surface whose picture lies in its own plane, which is all of them
+    /// unless a game says otherwise. Spec 0144.
+    pub const NO_RELIEF: f32 = 0.0;
 
     /// Whether this one is drawn see-through. Any alpha short of full is, so a
     /// game asks for translucency by dimming the alpha of its color and nothing
@@ -347,7 +381,36 @@ impl Instance {
             cut: Self::DEFAULT_CUT,
             air: Self::NOT_AIR,
             sun: Self::NO_SUN,
+            relief: Self::NO_RELIEF,
         }
+    }
+
+    /// Where on its picture a slanted ray actually meets this surface, as a
+    /// texture coordinate. Spec 0144.
+    ///
+    /// **The other copy is `relieved` in `mesh.wgsl`**, which is where it
+    /// runs; this is here so the arithmetic can be asked questions without
+    /// a GPU, the way [`Instance::cut_alpha`] is for spec 0119. The two are
+    /// held together by `the_shader_shifts_a_uv_the_way_the_engine_says`.
+    ///
+    /// `towards` is the way to the eye in the surface's own frame: x and y
+    /// along u and v, z along the normal, and the lengths of `along` are
+    /// how many metres one unit of u and of v are worth. A ray square on
+    /// has nothing along the surface and shifts nothing, which is why a
+    /// relief map goes flat as you stand over it.
+    ///
+    /// `high` is the height the ray met, nought at the bottom of the field
+    /// and one at its top, so what is left to travel is `1 - high` of the
+    /// depth.
+    pub fn relief_shift(&self, towards: Vec3, along: glam::Vec2, high: f32) -> glam::Vec2 {
+        if self.relief <= 0.0 || towards.z.abs() < 1e-4 || along.min_element() <= 0.0 {
+            return glam::Vec2::ZERO;
+        }
+
+        let deep = (1.0 - high.clamp(0.0, 1.0)) * self.relief;
+        let across = glam::vec2(towards.x, towards.y) * (deep / towards.z.abs());
+
+        -across / along
     }
 
     /// What this instance makes of a texel's alpha, per spec 0119.
@@ -1197,6 +1260,41 @@ impl Scene {
         into.entry((mesh, texture, bump, TextureId::FLAT))
             .or_default()
             .push(Instance::new(transform, color, shininess));
+    }
+
+    /// The same with depth in its bump map, so the picture does not lie in
+    /// the quad's own plane. Spec 0144.
+    ///
+    /// `relief` is how deep the height field runs, in metres, read out of
+    /// the bump map's alpha. Nought is [`push_bumped`](Self::push_bumped)
+    /// exactly.
+    ///
+    /// **A push of its own rather than a setter on the last one**, because
+    /// every other term here arrives the same way and a surface that is
+    /// bumped and a surface that has depth are two different things to ask
+    /// for.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_in_relief(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        bump: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        shininess: f32,
+        relief: f32,
+    ) {
+        let into = if self.into_reflections {
+            &mut self.reflected
+        } else {
+            &mut self.instances
+        };
+        let mut one = Instance::new(transform, color, shininess);
+        one.relief = relief;
+
+        into.entry((mesh, texture, bump, TextureId::FLAT))
+            .or_default()
+            .push(one);
     }
 
     /// Draws `mesh` as a thing with light of its own: a lamp's glass, a
@@ -3110,15 +3208,20 @@ mod tests {
     /// and twice the price. It buys xanadu four sky textures down to one, 48
     /// MB, which is six times what the field costs back at any instance
     /// count this engine has ever drawn.
+    ///
+    /// **And 96 and not 92, since spec 0144.** Depth in a bump map is one
+    /// float and the alternative was a second texture binding on every
+    /// pipeline, which is a far worse trade than four bytes an instance.
     #[test]
     fn an_instance_is_small() {
         // four tightly packed columns, a color, a shininess, a strength, a
-        // glow, spec 0119's two, spec 0120's one and spec 0123's one.
+        // glow, spec 0119's two, spec 0120's one, spec 0123's one and spec
+        // 0144's one.
         assert_eq!(
             std::mem::size_of::<Instance>(),
-            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4
+            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4
         );
-        assert!(std::mem::size_of::<Instance>() <= 92);
+        assert!(std::mem::size_of::<Instance>() <= 96);
         assert_eq!(std::mem::offset_of!(Instance, color), 48);
         assert_eq!(std::mem::offset_of!(Instance, shininess), 64);
         assert_eq!(std::mem::offset_of!(Instance, specular), 68);
@@ -3289,6 +3392,98 @@ mod tests {
             read, handed,
             "the shader reads {:?} and the layout hands it {:?}",
             read, handed
+        );
+    }
+
+    /// Spec 0144: a surface with no relief asked of it reads its picture
+    /// under the pixel, wherever it is looked at from.
+    ///
+    /// **This is the whole of why nothing moved.** Every push but
+    /// `push_in_relief` leaves the term at nought, so the texel a fragment
+    /// reads is the texel the quad put there, for every surface in every
+    /// game on this engine.
+    #[test]
+    fn a_surface_with_no_relief_reads_its_picture_where_it_lies() {
+        let instance = Instance::new(&Transform::at(glam::Vec3::ZERO), Vec4::ONE, 8.0);
+
+        for slant in 0..=10 {
+            let towards = glam::vec3(slant as f32 / 10.0, 0.3, 1.0).normalize();
+
+            assert_eq!(
+                instance.relief_shift(towards, glam::Vec2::ONE, 0.5),
+                glam::Vec2::ZERO,
+                "a default instance shifted a uv at {:?}",
+                towards
+            );
+        }
+    }
+
+    /// And relief moves it away from the eye, by more the more edge-on the
+    /// ray is, and by nothing at all square on.
+    ///
+    /// **Away and not toward**, which is the half of this that has a sign
+    /// to get wrong. A ray coming in from +u enters the field there and
+    /// travels along -u as it goes down, so the texel it meets is the one
+    /// behind the pixel, and the high ground appears to grow toward the
+    /// eye. Backwards, the surface reads as a hole rather than a mound and
+    /// the two are hard to tell apart on a picture of bubbles.
+    #[test]
+    fn relief_moves_the_reading_away_from_the_eye_and_more_so_at_a_slant() {
+        let mut instance = Instance::new(&Transform::at(glam::Vec3::ZERO), Vec4::ONE, 8.0);
+        instance.relief = 0.2;
+
+        let square = instance.relief_shift(glam::vec3(0.0, 0.0, 1.0), glam::Vec2::ONE, 0.0);
+        assert_eq!(
+            square,
+            glam::Vec2::ZERO,
+            "a ray square on has nothing along the surface to shift by"
+        );
+
+        let near = instance.relief_shift(glam::vec3(0.5, 0.0, 1.0), glam::Vec2::ONE, 0.0);
+        let far = instance.relief_shift(glam::vec3(2.0, 0.0, 1.0), glam::Vec2::ONE, 0.0);
+
+        assert!(
+            near.x < 0.0,
+            "a ray from +u read further along +u: {:?}",
+            near
+        );
+        assert!(
+            far.x < near.x,
+            "the more edge-on ray shifted less: {:?} against {:?}",
+            far,
+            near
+        );
+
+        // and a ray that met the top of the field has nothing left to travel
+        assert_eq!(
+            instance.relief_shift(glam::vec3(2.0, 0.0, 1.0), glam::Vec2::ONE, 1.0),
+            glam::Vec2::ZERO,
+            "a ray that met the top of the field still shifted"
+        );
+    }
+
+    /// Spec 0144: and the shader is the copy that runs.
+    #[test]
+    fn the_shader_walks_a_height_field_the_way_the_engine_says() {
+        let source = crate::shaders::MESH;
+
+        assert!(
+            source.contains("fn relieved("),
+            "the shader has no relieved"
+        );
+        assert!(
+            source.contains("const RELIEF_STEPS: i32 = 16;"),
+            "the shader walks no fixed number of steps, so its reads are in \
+             non-uniform control flow"
+        );
+        assert!(
+            !source.contains("textureSample(bump_texture"),
+            "a bump read without gradients, which is undefined after the \
+             relief march"
+        );
+        assert!(
+            !source.contains("textureSample(surface_texture, surface_sampler, in.uv)\n    ;"),
+            "a surface read at the unshifted uv"
         );
     }
 
