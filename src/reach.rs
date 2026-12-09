@@ -61,7 +61,19 @@ pub const STEP: f32 = 0.25;
 /// them, and the real answer when this is hit again is a fill over several
 /// boxes rather than one round the lot. That is an engine change nobody has
 /// needed yet.
-pub const MOST: usize = 40_000_000;
+///
+/// **And fifty six million on 2026-12-08, this time for depth rather than
+/// width.** The arcade's spec 0201 put an Olympic pool under its garden,
+/// and a fifty metre pool with four metres of air over it does not fit in
+/// a cellar: the room's floor went 4.6 under the cellar's own and the box
+/// grew from 194 by 13 by 197 to 209 by 18.7 by 196.6, which is 50,186,144
+/// cells. Measured, not reckoned: `blitzkit::reach::MOST` is read by the
+/// game's own probe of `Room::fillable`.
+///
+/// Fifty six and not fifty one, because the cap has now been reached four
+/// times and each time by a few per cent. 224 megabytes at the worst it
+/// allows.
+pub const MOST: usize = 56_000_000;
 
 /// The body a fill is for.
 #[derive(Clone, Copy, Debug)]
