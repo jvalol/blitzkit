@@ -4209,6 +4209,10 @@ impl Renderer {
                     .set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
 
                 let whole = (self.config.width, self.config.height);
+                // **The clip arrives in points and a scissor is in pixels.**
+                // Spec 0143. The two are the same number only where nothing
+                // scales, which is every offscreen render and no Mac.
+                let scale = self.scale_factor();
 
                 for run in geometry.runs() {
                     render_pass.set_bind_group(
@@ -4222,7 +4226,7 @@ impl Renderer {
                     // keeps whatever the run before it was cut to, and the
                     // help text would come out trimmed to a map in the
                     // corner. Spec 0113.
-                    let (x, y, wide, tall) = scissor_of(run.clip, whole);
+                    let (x, y, wide, tall) = scissor_of(run.clip, whole, scale);
                     render_pass.set_scissor_rect(x, y, wide, tall);
 
                     counted.saw(run.count, 1);
@@ -5429,14 +5433,32 @@ fn pane_wears(scene: &Scene, pane: TextureId, filling: Option<TextureId>) -> Tex
 ///
 /// **Clamped because wgpu will not have it otherwise.** A scissor reaching
 /// past the target is a validation error and takes the process with it, and
-/// the caller's rectangle is in the window's pixels, which a resize changes
-/// under it. An empty one is legal and draws nothing, which is the right
-/// answer for a panel that has been scrolled off the screen.
-fn scissor_of(clip: Option<(glam::Vec2, glam::Vec2)>, whole: (u32, u32)) -> (u32, u32, u32, u32) {
+/// the caller's rectangle moves under it when the window is resized. An
+/// empty one is legal and draws nothing, which is the right answer for a
+/// panel that has been scrolled off the screen.
+///
+/// **The caller's rectangle is in points and this one is in pixels.** Spec
+/// 0143, and the fault it was written for: `Quad::clipped_to` is given the
+/// same numbers that place the quad, which the quad shader divides by the
+/// window in points, while `set_scissor_rect` counts the surface's own
+/// pixels. On a 2x display that put the scissor at half the panel's place
+/// and half its size, so xanadu's map was cut away to nothing and whatever
+/// else reached the stray box showed through it: a flat cream shape hanging
+/// in the middle of the baths, which is how Jake found this.
+///
+/// It never showed in a test or a screenshot because `scale_factor` is 1
+/// wherever there is no window, so every offscreen render had the two units
+/// agreeing by accident.
+fn scissor_of(
+    clip: Option<(glam::Vec2, glam::Vec2)>,
+    whole: (u32, u32),
+    scale: f32,
+) -> (u32, u32, u32, u32) {
     let Some((least, most)) = clip else {
         return (0, 0, whole.0, whole.1);
     };
 
+    let (least, most) = (least * scale, most * scale);
     let x = (least.x.floor().max(0.0) as u32).min(whole.0);
     let y = (least.y.floor().max(0.0) as u32).min(whole.1);
     let right = (most.x.ceil().max(0.0) as u32).min(whole.0);
@@ -7446,28 +7468,67 @@ mod tests {
     fn a_scissor_is_cut_to_the_frame_it_is_drawn_into() {
         let whole = (800u32, 600u32);
 
-        assert_eq!(scissor_of(None, whole), (0, 0, 800, 600));
+        assert_eq!(scissor_of(None, whole, 1.0), (0, 0, 800, 600));
         assert_eq!(
             scissor_of(
                 Some((glam::vec2(10.0, 20.0), glam::vec2(110.0, 70.0))),
-                whole
+                whole,
+                1.0
             ),
             (10, 20, 100, 50)
         );
         assert_eq!(
             scissor_of(
                 Some((glam::vec2(-50.0, -50.0), glam::vec2(9999.0, 9999.0))),
-                whole
+                whole,
+                1.0
             ),
             (0, 0, 800, 600)
         );
         assert_eq!(
             scissor_of(
                 Some((glam::vec2(900.0, 700.0), glam::vec2(950.0, 750.0))),
-                whole
+                whole,
+                1.0
             ),
             (800, 600, 0, 0),
             "a panel off the screen draws nothing rather than drawing everything"
+        );
+    }
+
+    /// Spec 0143: a scissor is in the surface's pixels and the rectangle it
+    /// is given is in points, so a 2x display doubles it.
+    ///
+    /// **Jake found this as a shape hanging in a room.** The arcade's map
+    /// is cut to its panel in the window's bottom corner. On his Mac the
+    /// scissor landed at half that place and half that size, up near the
+    /// middle of the screen, so the map was cut away to nothing and the one
+    /// corner of a room rectangle that reached the stray box was drawn
+    /// there instead: a flat cream quadrilateral in mid air, 2026-12-09.
+    ///
+    /// Nothing caught it because `scale_factor` is 1 wherever there is no
+    /// window. Every offscreen render, every picture test and every
+    /// screenshot had the two units agreeing by accident, which is why the
+    /// control below is the whole of the old behaviour and passes at 1.
+    #[test]
+    fn a_scissor_counts_pixels_where_the_rectangle_counted_points() {
+        let whole = (1600u32, 1264u32);
+        // xanadu's map panel in a window 800 points across: 224 wide, 22 in
+        // from each edge, less a 3 point border.
+        let panel = Some((glam::vec2(557.0, 389.0), glam::vec2(775.0, 607.0)));
+
+        assert_eq!(
+            scissor_of(panel, whole, 2.0),
+            (1114, 778, 436, 436),
+            "a panel in the bottom corner of a 2x window is cut in the \
+             bottom corner of the surface"
+        );
+
+        // the control: the same call at the scale that hid this for a year
+        assert_eq!(
+            scissor_of(panel, whole, 1.0),
+            (557, 389, 218, 218),
+            "at 1x the two units agree, which is why no test saw this"
         );
     }
 
