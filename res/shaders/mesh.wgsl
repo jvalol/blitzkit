@@ -1181,6 +1181,17 @@ struct Frame {
     tangent: vec3<f32>,
     bitangent: vec3<f32>,
     along: vec2<f32>,
+    /// What divides `tangent` to leave the gradient of u in the world: the
+    /// volume the three derivatives span. Spec 0144.
+    ///
+    /// **Because this frame's axes are not metres per unit of uv.** The
+    /// cotangent construction below is the dual basis times that volume,
+    /// which spec 0110 never had to care about: it normalises both axes
+    /// and uses their directions alone. Relief needs the size as well, and
+    /// taking the length for the size is wrong by a factor that changes
+    /// with the screen derivatives, which is a per pixel error and draws
+    /// as salt and pepper. It did, for an hour, 2026-12-09.
+    volume: f32,
     ok: bool,
 };
 
@@ -1205,11 +1216,13 @@ fn frame_of(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> Frame {
     let tangent = across_y * uv_x.x + across_x * uv_y.x;
     let bitangent = across_y * uv_x.y + across_x * uv_y.y;
     let along = vec2<f32>(dot(tangent, tangent), dot(bitangent, bitangent));
+    let volume = dot(along_x, across_y);
 
     var out: Frame;
     out.tangent = tangent;
     out.bitangent = bitangent;
     out.along = along;
+    out.volume = volume;
     out.ok = along.x > 0.0 && along.y > 0.0;
     return out;
 }
@@ -1221,7 +1234,7 @@ fn frame_of(normal: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> Frame {
 // cost, and it is a loop whose length is per fragment: every texture read
 // after it would be in non-uniform control flow, which is why every sample
 // below names its own gradients.
-const RELIEF_STEPS: i32 = 16;
+const RELIEF_STEPS: i32 = 24;
 
 // Where a slanted ray actually meets a surface with depth, as a texture
 // coordinate. Spec 0144.
@@ -1248,19 +1261,41 @@ fn relieved(in: VertexOutput, normal: vec3<f32>, frame: Frame, grads: vec4<f32>)
     let towards = normalize(-in.world_position);
     let up = dot(towards, normal);
 
-    // edge-on or behind: the shift runs away to nothing useful, and a
-    // surface you cannot see does not need its depth
-    if up < 0.08 {
+    // **And the slant stops counting past a point.** The shift is the
+    // depth over the cosine, so a pool seen from eye level asks for a
+    // march six bubbles long and gets twenty four steps to do it in: four
+    // texels a step across a feature sixteen texels wide, which samples
+    // the field at random and draws salt and pepper. Held at a quarter,
+    // the furthest a ray travels is four times the depth, which over this
+    // many steps is finer than a texel.
+    //
+    // What it gives up is that relief stops deepening past that slant.
+    // A surface at grazing is most of a screen's foreshortening anyway:
+    // what the eye reads there is the parting, and the parting is still
+    // the largest it ever gets.
+    if up <= 0.0 {
         return in.uv;
     }
 
-    let along = sqrt(frame.along);
-    // the whole shift, if the ray went all the way to the bottom
-    let across = vec2<f32>(
-        dot(towards, frame.tangent) / along.x,
-        dot(towards, frame.bitangent) / along.y
+    let slant = max(up, 0.25);
+
+    if abs(frame.volume) < 1e-12 {
+        return in.uv;
+    }
+
+    // how much of u and of v a step of one metre through the world is
+    let grad_u = frame.tangent / frame.volume;
+    let grad_v = frame.bitangent / frame.volume;
+    // the way along the surface the ray came from, in metres
+    let flat = towards - normal * up;
+    // and the whole of it, if the ray went all the way to the bottom: down
+    // by the depth is along the surface by the depth over the cosine, and
+    // away from the eye rather than towards it
+    let furthest_world = -flat * (in.relief / slant);
+    let furthest = vec2<f32>(
+        dot(furthest_world, grad_u),
+        dot(furthest_world, grad_v)
     );
-    let furthest = -across * (in.relief / up) / along;
     let step = furthest / f32(RELIEF_STEPS);
 
     var walked = vec2<f32>(0.0);

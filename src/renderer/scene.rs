@@ -1269,6 +1269,13 @@ impl Scene {
     /// the bump map's alpha. Nought is [`push_bumped`](Self::push_bumped)
     /// exactly.
     ///
+    /// **And a glow, which no other bumped push carries.** The surface
+    /// this was written for is xanadu's foam, in a room far too dark to
+    /// light a crust at all: xanadu's spec 0205 bakes the bubbles' own light into
+    /// the picture and gives the sheet a glow to carry it. A relief map
+    /// that cost it that would be a dark sheet with depth in it, which is
+    /// nobody's idea of foam.
+    ///
     /// **A push of its own rather than a setter on the last one**, because
     /// every other term here arrives the same way and a surface that is
     /// bumped and a surface that has depth are two different things to ask
@@ -1283,6 +1290,7 @@ impl Scene {
         color: Vec4,
         shininess: f32,
         relief: f32,
+        glow: f32,
     ) {
         let into = if self.into_reflections {
             &mut self.reflected
@@ -1291,6 +1299,7 @@ impl Scene {
         };
         let mut one = Instance::new(transform, color, shininess);
         one.relief = relief;
+        one.glow = glow;
 
         into.entry((mesh, texture, bump, TextureId::FLAT))
             .or_default()
@@ -3472,7 +3481,7 @@ mod tests {
             "the shader has no relieved"
         );
         assert!(
-            source.contains("const RELIEF_STEPS: i32 = 16;"),
+            source.contains("const RELIEF_STEPS: i32 = 24;"),
             "the shader walks no fixed number of steps, so its reads are in \
              non-uniform control flow"
         );

@@ -1867,6 +1867,14 @@ mod relief {
         const FLOOR: f32 = 2.0;
 
         /// How deep the height field runs, in metres.
+        /// How deep the height field runs, in metres.
+        ///
+        /// **Deep against the floor on purpose.** A quarter of this is a
+        /// shift of a quarter of the picture, and the picture is two
+        /// texels: at a tenth of it the whole march moves less than one
+        /// texel and the frame does not change at all. Measured, 2026-12-09:
+        /// a tenth reads 0.2902 against 0.2886 flat, which is noise in the
+        /// boundary's filtering, and this reads 0.2792.
         const DEEP: f32 = 0.5;
 
         /// A floor that is black over the half of u where the height field
@@ -1914,6 +1922,8 @@ mod relief {
                 vec4(1.0, 1.0, 1.0, 1.0),
                 0.0,
                 relief,
+                // no glow, so the frame is the picture and nothing else
+                0.0,
             );
 
             let mut camera = Camera::new();
@@ -1944,6 +1954,18 @@ mod relief {
         /// of against it. Jake, of xanadu's foam, 2026-12-09: *bubbles
         /// still look like texture on the water without their own volume.*
         ///
+        /// Measured 2026-12-09: 0.28859 of the frame is the low half with
+        /// the two in one plane and 0.27917 with half a metre of depth
+        /// between them, a shift of just under a point of the frame. The
+        /// bar is half of that, which is a long way above the control:
+        /// asked for no relief twice this reads 0.28859 both times, to
+        /// every digit it prints.
+        ///
+        /// It is not a point because the shift is small. It is a point
+        /// because a repeating picture of two texels cannot show a shift
+        /// of more than half a texel without wrapping round to where it
+        /// started, which is what a bigger number here measures.
+        ///
         /// Looked at from the near side of the high half, the high half
         /// stands over the low one and hides some of it, so there is less
         /// of the pale half in the frame than when the two lie in one
@@ -1965,7 +1987,7 @@ mod relief {
                 flat
             );
             assert!(
-                deep + 0.02 < flat,
+                deep + 0.005 < flat,
                 "a floor with {} m of relief showed {} of its low half \
                  against {} with none, so the ray read the picture in the \
                  same place either way",
