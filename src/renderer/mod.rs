@@ -328,14 +328,14 @@ struct Put {
 /// The highest layer a see-through mesh can be drawn in, per spec 0146, and
 /// the one a shell of sky sits in.
 ///
-/// **Three, because three is the deepest stack anything has asked for.**
+/// **Four, because four is the deepest stack anything has asked for.**
 /// xanadu's baths are water, then the crust of foam over it, then the
-/// bubbles standing on the crust, which is nought, one and two, and spec
-/// 0099's cloud deck is over the lot. Raise it when something wants a
-/// fourth rung: what that costs is one more walk of a frame's batch list,
-/// and `draw_over` holds anything above it at the top rather than dropping
-/// it out of the picture.
-pub const OVER_ALL: u8 = 3;
+/// bubbles standing on the crust, then the steam coming off it, which is
+/// nought to three, and spec 0099's cloud deck is over the lot. Raise it
+/// again when something wants a fifth rung: what that costs is one more
+/// walk of a frame's batch list, and `draw_over` holds anything above it
+/// at the top rather than dropping it out of the picture.
+pub const OVER_ALL: u8 = 4;
 
 struct GpuMesh {
     /// Spec 0075: drawn by the water pipelines rather than the ordinary ones.

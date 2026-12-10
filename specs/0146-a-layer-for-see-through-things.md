@@ -54,9 +54,9 @@ xanadu answers that by asking for one coat twice as thick.
 The solid batches are walked with the same loop, which they do not need, the
 depth buffer ordering that pass whatever order it is drawn in.
 
-`OVER_ALL` is three, which is the deepest stack anything has asked for: the
-baths are nought, one and two, and a shell is over the lot. Raising it costs
-one more walk of a frame's batch list.
+`OVER_ALL` is four, which is the deepest stack anything has asked for: the
+baths are water, crust, bubbles and steam at nought to three, and a shell is
+over the lot. Raising it costs one more walk of a frame's batch list.
 
 ## Acceptance criteria
 
