@@ -53,7 +53,7 @@ written at, on the only screen it was ever looked at. Measured on the machine
 this was written on: 1728 by 1117 points, a backing scale factor of 2.0, 3456
 by 2234 pixels. xanadu's `SAYS_SIZE` is 18, which drew nine points of letter.
 Jake, with a screenshot of the arcade: *the font in the upper left, and the
-other display(s) like it is too small.* Spec 0198 gave that corner a knob and
+other display(s) like it is too small.* Xanadu's spec 0198 gave that corner a knob and
 a flag, which is worth having and is not this: a knob whose middle setting is
 half the right size is a knob somebody has to find.
 

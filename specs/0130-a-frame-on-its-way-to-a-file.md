@@ -11,7 +11,7 @@ leave its debugging off a picture a stranger will see.
 ## Why there is anything to fix
 
 xanadu draws a plate in the corner carrying the command the run was typed as,
-per its spec 0151, so a screenshot says which world it is a screenshot of. For
+per xanadu's spec 0151, so a screenshot says which world it is a screenshot of. For
 a run Jake makes that is his own words coming back. For a run that is being
 staged it is the staging: a temp path on this machine, printed across the top
 of `media/xanadu.mp4` and every one of its 1,802 frames, one step from the site

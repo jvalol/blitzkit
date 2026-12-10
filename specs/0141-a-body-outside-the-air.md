@@ -65,11 +65,11 @@ flag being false on every mesh `add_mesh` makes.
 
 - The moon over xanadu's garden has its seas, its craters and its
   terminator on it. Run `./stand` and look up at midnight, or read
-  `xanadu/tests/rooms/moon.png`, reblessed under spec 0196.
+  `xanadu/tests/rooms/moon.png`, reblessed under xanadu's spec 0196.
 
 ## Out of scope
 
-**The sun stays on its shell.** Spec 0188 put it there and the shell buys
+**The sun stays on its shell.** Xanadu's spec 0188 put it there and the shell buys
 it the deck ordering as well as the haze, which a disc that wants no
 lambert loses nothing by. Moving it would be a second account of one thing.
 
