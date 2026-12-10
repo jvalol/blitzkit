@@ -10249,6 +10249,86 @@ mod asked {
     /// drawn twice, and the only thing that differs is the one call: left
     /// alone, the far sheet is the later mesh and paints over the near one,
     /// which is the fault this answers.
+    /// Spec 0147: a surface that is its own light does not change when the
+    /// room's does, and one that merely glows does.
+    ///
+    /// **Both halves, because the first alone passes on a dead shader.** A
+    /// branch that returned a constant would hold the unlit sheet still and
+    /// say nothing about whether the room reaches anything, so the glowing
+    /// sheet beside it is the control and it has to move.
+    #[test]
+    fn a_surface_of_its_own_light_does_not_take_the_rooms() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(32, 32)) else {
+            return;
+        };
+
+        let up = [0.0, 0.0, 1.0];
+        let sheet = renderer.add_mesh(&crate::mesh::MeshData::new(
+            vec![
+                crate::mesh::Vertex::new([-4.0, -4.0, -1.0], up, [0.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, -4.0, -1.0], up, [1.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, 4.0, -1.0], up, [1.0, 0.0]),
+                crate::mesh::Vertex::new([-4.0, 4.0, -1.0], up, [0.0, 0.0]),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        ));
+
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let at = ((16 * 32) + 16) * 4;
+        let mut read = |fill: f32, own: bool| {
+            let mut scene = Scene::new();
+
+            scene.light.intensity = 0.0;
+            scene.light.ambient = glam::Vec3::splat(fill);
+
+            let white = glam::Vec4::new(1.0, 1.0, 1.0, 1.0);
+            let where_ = crate::mesh::Transform::default();
+
+            match own {
+                true => scene.push_its_own_light(sheet, TextureId::WHITE, &where_, white, 0.5),
+                false => scene.push_glowing_textured(
+                    sheet,
+                    TextureId::WHITE,
+                    &where_,
+                    white,
+                    Instance::DEFAULT_SHININESS,
+                    0.5,
+                ),
+            }
+
+            renderer.picture(&scene, &geometry, &text).pixels[at]
+        };
+
+        let dim = read(0.05, false);
+        let bright = read(0.80, false);
+
+        assert!(
+            bright > dim + 20,
+            "a glowing sheet read {} under a dim room and {} under a bright \
+             one, so the room reaches nothing and this test is not testing \
+             anything",
+            dim,
+            bright
+        );
+
+        let dim = read(0.05, true);
+        let bright = read(0.80, true);
+
+        assert_eq!(
+            dim, bright,
+            "a sheet of its own light read {} under a dim room and {} under \
+             a bright one, so the room still reaches it",
+            dim, bright
+        );
+    }
+
     #[test]
     fn a_see_through_mesh_is_drawn_in_the_layer_it_was_given() {
         let Some(mut renderer) = pollster::block_on(Renderer::offscreen(32, 32)) else {

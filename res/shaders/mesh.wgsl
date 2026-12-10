@@ -414,6 +414,8 @@ struct VertexOutput {
     @location(5) clip: vec4<f32>,
     /// How deep this surface's height field runs, in metres. Spec 0144.
     @location(12) relief: f32,
+    /// Whether the room's light reaches this surface at all. Spec 0147.
+    @location(13) unlit: f32,
 };
 
 // Per vertex: the mesh. Per instance: where it goes, what color it is, and how
@@ -435,6 +437,7 @@ fn vs_main(
     @location(12) air: f32,
     @location(13) sun: f32,
     @location(14) relief: f32,
+    @location(15) unlit: f32,
 ) -> VertexOutput {
     // **The eye comes off here and not on the CPU.** An instance is written
     // where it stands, so a kept run can be written once and drawn for as
@@ -459,6 +462,7 @@ fn vs_main(
     out.air = air;
     out.sun = sun;
     out.relief = relief;
+    out.unlit = unlit;
     out.clip = out.clip_position;
     return out;
 }
@@ -1396,21 +1400,6 @@ fn lit_surface(in: VertexOutput, normal: vec3<f32>, read: vec4<f32>) -> Lit {
             * pow(max(dot(normal, half_vector), 0.0), max(in.shininess, 1.0));
     }
 
-    // shadow dims what the light contributes, never the ambient fill. The map
-    // knows about distance and is wrong about contact; the march is the other
-    // way round, so the darker of the two is the answer. See spec 0029.
-    let lit = min(
-        min(
-            shadow_factor(in.world_position, normal, to_light),
-            contact_shadow(in.world_position, normal, to_light),
-        ),
-        // and the world itself, per spec 0121, which is what makes night on
-        // a ball. It dims what the light gives and never the ambient fill,
-        // the fill being the sky and not the sun: the same line spec 0029
-        // draws for a shadow.
-        the_world_in_the_way(in.world_position, to_light, BLOCKED_SOFT),
-    );
-
     // **And where in that alpha the surface begins, per spec 0119.** A
     // texture is often a field rather than a stencil, and what turns a field
     // into a surface is deciding how thick it has to be to be there. Baked
@@ -1466,6 +1455,36 @@ fn lit_surface(in: VertexOutput, normal: vec3<f32>, read: vec4<f32>) -> Lit {
     }
 
     let base = in.color * sampled;
+
+    // **And a surface that is its own light asks the room for none.** Spec
+    // 0147. Everything below this line is the room: two ray marches for the
+    // shadow, the sun's own term, the lamps and the spots. Fog takes none of
+    // it and pays for all of it, and fog is the thing drawn over half a
+    // frame, so this is where the cost of it was.
+    //
+    // It gives the sun's colour back all the same, which costs two
+    // multiplies and is what spec 0102's water reads to work out what a
+    // surface hands back. No highlight: a highlight is the sun reflected,
+    // and nothing is reflecting here.
+    if in.unlit > 0.5 {
+        return Lit(base.rgb * in.glow, vec3<f32>(0.0), base, normal, to_viewer, light);
+    }
+
+    // shadow dims what the light contributes, never the ambient fill. The map
+    // knows about distance and is wrong about contact; the march is the other
+    // way round, so the darker of the two is the answer. See spec 0029.
+    let lit = min(
+        min(
+            shadow_factor(in.world_position, normal, to_light),
+            contact_shadow(in.world_position, normal, to_light),
+        ),
+        // and the world itself, per spec 0121, which is what makes night on
+        // a ball. It dims what the light gives and never the ambient fill,
+        // the fill being the sky and not the sun: the same line spec 0029
+        // draws for a shadow.
+        the_world_in_the_way(in.world_position, to_light, BLOCKED_SOFT),
+    );
+
 
     // **And whatever light it has of its own, which owes nothing to the
     // room.** Spec 0105. Before this, a lamp's glass was a surface with a

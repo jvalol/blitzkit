@@ -170,6 +170,20 @@ pub struct Instance {
     /// Nought is no relief at all, which is what every surface in every
     /// game had before this, so not one pixel moved when the term arrived.
     pub relief: f32,
+    /// Whether the room's light reaches this one at all. Spec 0147.
+    ///
+    /// **Because fog pays for light it cannot use.** Everything in the mesh
+    /// pass runs the same fragment: two ray marches for the shadow, the
+    /// lamp loop, the spots. A surface that is its own light throws all of
+    /// it away, and a soft see-through thing is the one that can least
+    /// afford to, being drawn over half the frame and blended rather than
+    /// tested. xanadu's steam measured 7.2 ms of GPU a frame on 2026-12-10
+    /// and about 1 ms with this, for eight draws and 448 triangles: all of
+    /// it was lighting work thrown away.
+    ///
+    /// Nought is the room lighting it, which is every surface every game on
+    /// this engine has drawn, so not one pixel moved when the term arrived.
+    pub unlit: f32,
 }
 
 unsafe impl bytemuck::Pod for Instance {}
@@ -263,7 +277,8 @@ impl Instance {
             11 => Float32x2,
             12 => Float32,
             13 => Float32,
-            14 => Float32
+            14 => Float32,
+            15 => Float32
         ],
     };
 
@@ -280,6 +295,12 @@ impl Instance {
     /// A surface with no light of its own, which is all of them unless a
     /// game says otherwise. Spec 0105.
     pub const DEFAULT_GLOW: f32 = 0.0;
+
+    /// A surface the room lights, which is all of them unless a game says
+    /// otherwise. Spec 0147.
+    pub const ROOM_LIT: f32 = 0.0;
+    /// And one that is its own light and takes none of the room's.
+    pub const ITS_OWN_LIGHT: f32 = 1.0;
 
     /// A surface that is the whole of its picture. Spec 0119.
     pub const DEFAULT_CUT: Cut = Cut::WHOLE;
@@ -382,6 +403,7 @@ impl Instance {
             air: Self::NOT_AIR,
             sun: Self::NO_SUN,
             relief: Self::NO_RELIEF,
+            unlit: Self::ROOM_LIT,
         }
     }
 
@@ -1352,6 +1374,47 @@ impl Scene {
         glow: f32,
     ) {
         self.push_giving_off(mesh, texture, transform, color, shininess, glow, Cut::WHOLE);
+    }
+
+    /// A surface that is its own light and takes none of the room's, with a
+    /// picture on it. Spec 0147.
+    ///
+    /// **For fog, and for the reason fog is dear.** Steam, smoke, a shaft of
+    /// dust: the thing you draw a hundred of, over half a frame, blended.
+    /// Every one of those fragments runs the whole of `lit_surface`, which
+    /// is two ray marches for the shadow, the lamp loop and the spots, and a
+    /// surface whose colour is its own uses none of the answer. xanadu's
+    /// steam was 7.2 ms of GPU a frame and is about 1 ms through this.
+    ///
+    /// No shininess, which is the signature saying what this is: a highlight
+    /// is the sun reflected and nothing here reflects. `glow` is the whole
+    /// of its colour, so one is the colour as written.
+    ///
+    /// It is not [`push_glowing_textured`] with a flag. That one is a lit
+    /// surface with light added, which is a lamp's glass; this one is not a
+    /// surface at all in the way the shading means it.
+    pub fn push_its_own_light(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        glow: f32,
+    ) {
+        let into = if self.into_reflections {
+            &mut self.reflected
+        } else {
+            &mut self.instances
+        };
+
+        let mut instance = Instance::new(transform, color, Instance::DEFAULT_SHININESS);
+
+        instance.glow = glow;
+        instance.unlit = Instance::ITS_OWN_LIGHT;
+
+        into.entry((mesh, texture, TextureId::FLAT, TextureId::FLAT))
+            .or_default()
+            .push(instance);
     }
 
     /// A surface with light of its own that is also cut by its own alpha.
@@ -3259,6 +3322,14 @@ mod tests {
     /// Spec 0145: a surface can give off light and be cut by its own
     /// alpha in the one draw.
     ///
+    /// **And 100 and not 96, since spec 0147.** Whether the room lights a
+    /// surface is one bit, and four bytes is the cheapest this struct can
+    /// carry one: it is four byte aligned, so a bool would cost the same as
+    /// a float. The alternative is an entry point of its own, the way water
+    /// and the sky have one, which is a pipeline in every variant the mesh
+    /// pass already keeps. Against that, four bytes an instance bought
+    /// xanadu's baths six milliseconds of GPU a frame.
+    ///
     /// **Against the plain glowing push and not against nothing.** That
     /// one carries `Cut::WHOLE`, which passes the picture's alpha through
     /// untouched, so a test that only read the glow would pass whether or
@@ -3305,13 +3376,13 @@ mod tests {
     #[test]
     fn an_instance_is_small() {
         // four tightly packed columns, a color, a shininess, a strength, a
-        // glow, spec 0119's two, spec 0120's one, spec 0123's one and spec
-        // 0144's one.
+        // glow, spec 0119's two, spec 0120's one, spec 0123's one, spec
+        // 0144's one and spec 0147's one.
         assert_eq!(
             std::mem::size_of::<Instance>(),
-            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4
+            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4
         );
-        assert!(std::mem::size_of::<Instance>() <= 96);
+        assert!(std::mem::size_of::<Instance>() <= 100);
         assert_eq!(std::mem::offset_of!(Instance, color), 48);
         assert_eq!(std::mem::offset_of!(Instance, shininess), 64);
         assert_eq!(std::mem::offset_of!(Instance, specular), 68);
@@ -3319,6 +3390,8 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Instance, cut), 76);
         assert_eq!(std::mem::offset_of!(Instance, air), 84);
         assert_eq!(std::mem::offset_of!(Instance, sun), 88);
+        assert_eq!(std::mem::offset_of!(Instance, relief), 92);
+        assert_eq!(std::mem::offset_of!(Instance, unlit), 96);
 
         let attributes = Instance::DESC.attributes;
         assert_eq!(attributes[3].offset, 36);
@@ -3329,6 +3402,8 @@ mod tests {
         assert_eq!(attributes[8].offset, 76);
         assert_eq!(attributes[9].offset, 84);
         assert_eq!(attributes[10].offset, 88);
+        assert_eq!(attributes[11].offset, 92);
+        assert_eq!(attributes[12].offset, 96);
         assert_eq!(Instance::DESC.array_stride, Instance::SIZE);
     }
 
