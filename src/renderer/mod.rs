@@ -325,6 +325,18 @@ struct Put {
     first_tri: u32,
 }
 
+/// The highest layer a see-through mesh can be drawn in, per spec 0146, and
+/// the one a shell of sky sits in.
+///
+/// **Three, because three is the deepest stack anything has asked for.**
+/// xanadu's baths are water, then the crust of foam over it, then the
+/// bubbles standing on the crust, which is nought, one and two, and spec
+/// 0099's cloud deck is over the lot. Raise it when something wants a
+/// fourth rung: what that costs is one more walk of a frame's batch list,
+/// and `draw_over` holds anything above it at the top rather than dropping
+/// it out of the picture.
+pub const OVER_ALL: u8 = 3;
+
 struct GpuMesh {
     /// Spec 0075: drawn by the water pipelines rather than the ordinary ones.
     water: bool,
@@ -337,10 +349,18 @@ struct GpuMesh {
     /// `Scene::backdrop`. Asking for it twice would be a second account of
     /// one thing.
     sky: bool,
-    /// And whether that sky is a shell on a world rather than a backdrop
-    /// round the eye, so that it is drawn after the world's own
-    /// see-through things. Spec 0099.
-    shell: bool,
+    /// How late this one is drawn among the see-through things: nought is
+    /// among the world's own, and higher is over them. Spec 0146.
+    ///
+    /// **Because nothing else orders two see-through meshes.** Spec 0018's
+    /// far-then-near is the two sides of one mesh, and a batch's place in
+    /// the list is its mesh's id, which is the order the meshes happened to
+    /// be made in. Two sheets a centimetre apart are drawn in whichever
+    /// order that was.
+    ///
+    /// Spec 0099's shell was the first answer to this and is this field at
+    /// [`OVER_ALL`], a cloud deck being over everything in a world.
+    over: u8,
     /// Spec 0141: drawn by the airless pipelines, which are the ordinary
     /// ones with spec 0140's air left off the end.
     airless: bool,
@@ -2196,7 +2216,7 @@ impl Renderer {
             boxy: data.is_box(),
             water: false,
             sky: false,
-            shell: false,
+            over: 0,
             airless: false,
         });
 
@@ -2322,9 +2342,40 @@ impl Renderer {
     /// avoid.
     pub fn add_shell_mesh(&mut self, data: &MeshData) -> MeshId {
         let id = self.add_sky_mesh(data);
-        self.meshes[id.0].shell = true;
+        self.draw_over(id, OVER_ALL);
 
         id
+    }
+
+    /// Says how late a see-through mesh is drawn among the others, per spec
+    /// 0146. Nought is among the world's own and is where every mesh starts;
+    /// [`OVER_ALL`] is over all of them and is where a shell sits.
+    ///
+    /// **Because the order it has otherwise is an accident.** Batches are
+    /// walked in mesh order, and a mesh's id is the order its vertices were
+    /// handed over. xanadu's baths are a sheet of water, a crust of foam a
+    /// centimetre over it and bubbles standing on the crust, and with the
+    /// crust see-through the water painted over it: the water's mesh is made
+    /// later in the same function, which is a fact about that function and
+    /// not about the baths.
+    ///
+    /// **Not distance, which cannot answer it.** Two sheets a centimetre
+    /// apart have the same middle to within the error of measuring it, so a
+    /// sort by distance picks between them by rounding. Which is over which
+    /// is a thing the game knows and the engine cannot work out.
+    ///
+    /// Does nothing to an opaque mesh: those are sorted by the depth buffer,
+    /// which is the whole of why they need no help here.
+    pub fn draw_over(&mut self, mesh: MeshId, over: u8) {
+        if mesh.0 >= self.meshes.len() {
+            log::warn!(
+                "a game asked to draw mesh {:?} over, and it is not a mesh of this renderer",
+                mesh
+            );
+            return;
+        }
+
+        self.meshes[mesh.0].over = over.min(OVER_ALL);
     }
 
     /// Moves the vertices of a mesh already uploaded, per spec 0042.
@@ -3881,7 +3932,8 @@ impl Renderer {
 
                 // solid first, so it is in the depth buffer before anything is
                 // blended over it. Then the far side of everything see-through,
-                // then the near side, per spec 0018.
+                // then the near side, per spec 0018, and inside each of those
+                // the layers in order, per spec 0146.
                 // Spec 0075: each see-through run carries the water pipeline
                 // beside the ordinary one, and a batch takes whichever its own
                 // mesh asked for. The solid run has no water in it: a body of
@@ -3922,22 +3974,37 @@ impl Renderer {
                     }
                     let mut set = std::ptr::null();
 
-                    // **The world's own see-through things first and spec
-                    // 0099's shells after them**, which is what a shell is
-                    // for. Nothing orders two see-through meshes against
-                    // each other: spec 0018's far-then-near is the two
-                    // sides of one mesh, and which of two runs goes first
-                    // is the order they were batched in. A cloud deck you
-                    // are above is nearer the eye than everything under
-                    // it, so drawn in that arbitrary order the field's
-                    // tree crowns painted themselves on top of a cloud
-                    // between them and the eye, and ninety metres up that
-                    // reads as snow lying on the field.
-                    for shells in [false, true] {
+                    // **In layers, lowest first**, per spec 0146. Nothing
+                    // else orders two see-through meshes against each other:
+                    // spec 0018's far-then-near is the two sides of one mesh,
+                    // and which of two runs goes first is their meshes' ids,
+                    // which is the order the two were made in. A cloud deck
+                    // you are above is nearer the eye than everything under
+                    // it, so drawn in that arbitrary order the field's tree
+                    // crowns painted themselves on top of a cloud between
+                    // them and the eye, and ninety metres up that reads as
+                    // snow lying on the field. Spec 0099 answered that one
+                    // case with the top layer; this is the same lever with
+                    // the rungs between filled in.
+                    //
+                    // **Inside the two sides and not outside them.** Each
+                    // pass is already a rough sort, the far side of a thing
+                    // being behind its near side, and the layers order what
+                    // that cannot. Swapped round so that a layer is drawn
+                    // whole, a deck overhead goes in after the trees under
+                    // it rather than before them, since from below a deck is
+                    // drawn by its far side: measured 2026-12-10, the
+                    // garden's crowns came out washed over with cloud.
+                    //
+                    // Run over the solid batches as well, which do not need
+                    // it: the depth buffer orders that pass whatever order it
+                    // is drawn in, and what it costs there is three more
+                    // walks of the list that match nothing.
+                    for over in 0..=OVER_ALL {
                         for batch in batches.iter() {
                             let (mesh_id, first, count) = (&batch.mesh, &batch.first, &batch.count);
                             let mesh = &self.meshes[mesh_id.0];
-                            if mesh.index_count == 0 || mesh.shell != shells {
+                            if mesh.index_count == 0 || mesh.over != over {
                                 continue;
                             }
 
@@ -10171,8 +10238,87 @@ mod asked {
         let sky = renderer.add_sky_mesh(&flat);
         let shell = renderer.add_shell_mesh(&flat);
 
-        assert!(renderer.meshes[sky.0].sky && !renderer.meshes[sky.0].shell);
-        assert!(renderer.meshes[shell.0].sky && renderer.meshes[shell.0].shell);
+        assert!(renderer.meshes[sky.0].sky && renderer.meshes[sky.0].over == 0);
+        assert!(renderer.meshes[shell.0].sky && renderer.meshes[shell.0].over == OVER_ALL);
+    }
+
+    /// Spec 0146: a see-through mesh put in a higher layer is drawn after
+    /// one in a lower, whatever order the two were made in.
+    ///
+    /// **With its own negative control in the test.** The same frame is
+    /// drawn twice, and the only thing that differs is the one call: left
+    /// alone, the far sheet is the later mesh and paints over the near one,
+    /// which is the fault this answers.
+    #[test]
+    fn a_see_through_mesh_is_drawn_in_the_layer_it_was_given() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(32, 32)) else {
+            return;
+        };
+
+        let up = [0.0, 1.0, 0.0];
+        let sheet = |z: f32| {
+            crate::mesh::MeshData::new(
+                vec![
+                    crate::mesh::Vertex::new([-4.0, -4.0, z], up, [0.0, 1.0]),
+                    crate::mesh::Vertex::new([4.0, -4.0, z], up, [1.0, 1.0]),
+                    crate::mesh::Vertex::new([4.0, 4.0, z], up, [1.0, 0.0]),
+                    crate::mesh::Vertex::new([-4.0, 4.0, z], up, [0.0, 0.0]),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            )
+        };
+        // the near one made first, so its id is the lower and the order
+        // this corrects is the wrong way round before the call
+        let near = renderer.add_mesh(&sheet(-1.0));
+        let far = renderer.add_mesh(&sheet(-2.0));
+
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let mut scene = Scene::new();
+        scene.light.intensity = 0.0;
+        scene.light.ambient = glam::Vec3::ONE;
+        scene.push_colored(
+            near,
+            &crate::mesh::Transform::default(),
+            glam::vec4(1.0, 0.0, 0.0, 0.5),
+        );
+        scene.push_colored(
+            far,
+            &crate::mesh::Transform::default(),
+            glam::vec4(0.0, 0.0, 1.0, 0.5),
+        );
+
+        let at = ((16 * 32) + 16) * 4;
+        let control = renderer.picture(&scene, &geometry, &text).pixels;
+        let (was_red, was_blue) = (control[at], control[at + 2]);
+
+        renderer.draw_over(near, 1);
+
+        let shot = renderer.picture(&scene, &geometry, &text).pixels;
+        let (red, blue) = (shot[at], shot[at + 2]);
+
+        assert!(
+            was_blue > was_red,
+            "the control reads r {} b {}: the far sheet was already drawn \
+             first, so this test is not testing anything",
+            was_red,
+            was_blue
+        );
+        assert!(
+            red > blue,
+            "a layer up, the near sheet reads r {} b {} where the control \
+             read r {} b {}: it is still being drawn under the far one",
+            red,
+            blue,
+            was_red,
+            was_blue
+        );
     }
 
     /// Spec 0099: nor does it move a cloud deck.
