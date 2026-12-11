@@ -1,6 +1,6 @@
 # 0145 — Light of its own, and eaten by its picture
 
-**Status:** done
+**Status:** implemented
 **Date:** 2026-12-09
 
 ## Goal

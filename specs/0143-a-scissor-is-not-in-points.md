@@ -1,6 +1,6 @@
 # 0143 — A scissor is not in points
 
-**Status:** done
+**Status:** implemented
 **Date:** 2026-12-09
 
 ## Goal
@@ -43,9 +43,14 @@ because that is spec 0142 and it is right.
 
 ## Acceptance criteria
 
-- a panel in the bottom corner of a 2x window is cut in the bottom corner of the surface — `renderer::asked::a_scissor_counts_pixels_where_the_rectangle_counted_points`
-- and at 1x the two units still agree, which is the control that passes against the old code — `renderer::asked::a_scissor_counts_pixels_where_the_rectangle_counted_points`
-- a run with no clip still gets the whole frame, and one reaching past it still gets the frame — `renderer::asked::a_scissor_is_cut_to_the_frame_it_is_drawn_into`
+- a panel in the bottom corner of a 2x window is cut in the bottom corner of the surface — `renderer::tests::a_scissor_counts_pixels_where_the_rectangle_counted_points`
+- and at 1x the two units still agree, which is the control that passes against the old code — `renderer::tests::a_scissor_counts_pixels_where_the_rectangle_counted_points`
+- a run with no clip still gets the whole frame, and one reaching past it still gets the frame — `renderer::tests::a_scissor_is_cut_to_the_frame_it_is_drawn_into`
+
+  Both tests are in `renderer::tests` and always were. This spec said
+  `renderer::asked`, which is a real module in the same file holding
+  other tests, so the names looked plausible and resolved to nothing.
+  Nobody saw it because the Status line said "done".
 
 ## Out of scope
 

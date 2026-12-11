@@ -1,6 +1,6 @@
 # 0144 — A picture that is not in its own plane
 
-**Status:** done
+**Status:** implemented
 **Date:** 2026-12-09
 
 ## Goal

@@ -1,6 +1,6 @@
 # 0146 — A layer for see-through things
 
-**Status:** done
+**Status:** implemented
 **Date:** 2026-12-10
 
 ## Goal
