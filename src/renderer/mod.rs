@@ -292,6 +292,8 @@ pub struct Renderer {
     /// whenever a pool grows out of the buffer the group names.
     trace_layout: wgpu::BindGroupLayout,
     trace_stale: bool,
+    /// What the mesh pool has cost, per spec 0149.
+    pooling: Pooling,
     /// Spec 0075: the same pair, shaded as water.
     water_pipelines: [wgpu::RenderPipeline; 2],
     shadow_view: wgpu::TextureView,
@@ -323,6 +325,32 @@ struct Put {
     first_node: u32,
     node_count: u32,
     first_tri: u32,
+}
+
+/// Where the first byte that changed lies in each of the four pools, so an
+/// upload writes the tail rather than the building.
+///
+/// Default is nought in all four, which is everything: a first load has
+/// nothing before it to keep.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pooled {
+    vertices: usize,
+    indices: usize,
+    nodes: usize,
+    tris: usize,
+}
+
+/// What the mesh pool has cost since the renderer was made, for a test to
+/// hold and a game to read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pooling {
+    /// How many times one of the four buffers had to be made again, which
+    /// drops the one before it and is the dear half of a growth.
+    pub made: u64,
+    /// How many bytes of pool have been handed to the queue, which is the
+    /// other half: staging that comes back only when something is
+    /// submitted.
+    pub written: u64,
 }
 
 /// The highest layer a see-through mesh can be drawn in, per spec 0146, and
@@ -1562,6 +1590,7 @@ impl Renderer {
             trace_bind_group,
             trace_layout,
             trace_stale: false,
+            pooling: Pooling::default(),
             water_pipelines,
             meshes: Vec::new(),
             pool_vertices,
@@ -2471,7 +2500,12 @@ impl Renderer {
             nodes,
             order,
         );
-        self.upload_pool();
+        self.upload_pool(Pooled {
+            vertices: put.first_vertex as usize * std::mem::size_of::<crate::mesh::Vertex>(),
+            indices: put.first_index as usize * std::mem::size_of::<u32>(),
+            nodes: put.first_node as usize * std::mem::size_of::<crate::bvh::Node>(),
+            tris: put.first_tri as usize * std::mem::size_of::<u32>(),
+        });
 
         Put {
             node_count: count,
@@ -2559,7 +2593,12 @@ impl Renderer {
         // them may have to be made again. That is `upload_pool`'s job and
         // the thing it marks `trace_stale` for.
         if grew {
-            self.upload_pool();
+            self.upload_pool(Pooled {
+                vertices: v * std::mem::size_of::<crate::mesh::Vertex>(),
+                indices: i * std::mem::size_of::<u32>(),
+                nodes: out.first_node as usize * std::mem::size_of::<crate::bvh::Node>(),
+                tris: out.first_tri as usize * std::mem::size_of::<u32>(),
+            });
         } else {
             let queue = &self.queue;
 
@@ -2651,26 +2690,35 @@ impl Renderer {
     ///
     /// **A pool that grew leaves the tracer's bind group naming the buffer
     /// that is gone**, so this marks it and the lens pass makes it again.
-    fn upload_pool(&mut self) {
+    fn upload_pool(&mut self, from: Pooled) {
         let vertices: &[u8] = bytemuck::cast_slice(&self.pooled_vertices);
         let indices: &[u8] = bytemuck::cast_slice(&self.pooled_indices);
+        let mut pooling = self.pooling;
 
         let mut moved = refill(
             &self.device,
             &self.queue,
             &mut self.pool_vertices,
-            "Mesh Pool Vertices",
             vertices,
-            POOL_VERTICES,
+            Refill {
+                label: "Mesh Pool Vertices",
+                usage: POOL_VERTICES,
+                from: from.vertices,
+            },
+            &mut pooling,
         );
 
         moved |= refill(
             &self.device,
             &self.queue,
             &mut self.pool_indices,
-            "Mesh Pool Indices",
             indices,
-            POOL_INDICES,
+            Refill {
+                label: "Mesh Pool Indices",
+                usage: POOL_INDICES,
+                from: from.indices,
+            },
+            &mut pooling,
         );
 
         let nodes: &[u8] = bytemuck::cast_slice(&self.pooled_nodes);
@@ -2680,21 +2728,36 @@ impl Renderer {
             &self.device,
             &self.queue,
             &mut self.pool_nodes,
-            "Mesh Pool Nodes",
             nodes,
-            STORAGE,
+            Refill {
+                label: "Mesh Pool Nodes",
+                usage: STORAGE,
+                from: from.nodes,
+            },
+            &mut pooling,
         );
         moved |= refill(
             &self.device,
             &self.queue,
             &mut self.pool_tris,
-            "Mesh Pool Triangles",
             tris,
-            STORAGE,
+            Refill {
+                label: "Mesh Pool Triangles",
+                usage: STORAGE,
+                from: from.tris,
+            },
+            &mut pooling,
         );
 
+        self.pooling = pooling;
         self.trace_stale |= moved;
         self.hand_the_staging_back();
+    }
+
+    /// What the mesh pool has cost since this renderer was made. See
+    /// [`Pooling`] and spec 0149.
+    pub fn pooling(&self) -> Pooling {
+        self.pooling
     }
 
     /// Every pair of drawn faces in this frame that share a plane and are both
@@ -5126,21 +5189,35 @@ impl Renderer {
         self.placed = order.iter().map(|n| gathered[*n as usize]).collect();
         self.gathered = gathered;
 
+        // **The whole of it**, because a top level is built again rather
+        // than appended to: every node may have moved. The mesh pool is the
+        // one that is only ever added to, which is what spec 0149's tail
+        // write rests on.
+        let mut pooling = Pooling::default();
+
         self.trace_stale |= refill(
             &self.device,
             &self.queue,
             &mut self.top_nodes,
-            "Top Level Nodes",
             bytemuck::cast_slice(&self.topped),
-            STORAGE,
+            Refill {
+                label: "Top Level Nodes",
+                usage: STORAGE,
+                from: 0,
+            },
+            &mut pooling,
         );
         self.trace_stale |= refill(
             &self.device,
             &self.queue,
             &mut self.top_placed,
-            "Top Level Instances",
             bytemuck::cast_slice(&self.placed),
-            STORAGE,
+            Refill {
+                label: "Top Level Instances",
+                usage: STORAGE,
+                from: 0,
+            },
+            &mut pooling,
         );
 
         self.placed.len() as u32
@@ -6572,45 +6649,85 @@ fn write_range<T: bytemuck::Pod>(
     queue.write_buffer(buffer, at, bytemuck::cast_slice(&pool[from..from + count]));
 }
 
+/// What a buffer is called, what it is for, and where its first changed
+/// byte lies: the three things about a refill that are not the buffer or its
+/// contents.
+struct Refill<'a> {
+    label: &'a str,
+    usage: wgpu::BufferUsages,
+    from: usize,
+}
+
 fn refill(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     buffer: &mut wgpu::Buffer,
-    label: &str,
     contents: &[u8],
-    usage: wgpu::BufferUsages,
+    is: Refill<'_>,
+    pooling: &mut Pooling,
 ) -> bool {
+    let Refill { label, usage, from } = is;
+
     match room(buffer.size(), contents.len() as u64) {
         // nothing to write is not nothing to do: the mesh keeps its buffer and
         // the caller drops its index count to zero, which draws nothing
         None if contents.is_empty() => false,
         None => {
-            queue.write_buffer(buffer, 0, contents);
+            // **From the first byte that changed.** A pool is only ever
+            // appended to or written over in place, so everything before
+            // `from` is already on the card. Spec 0149: xanadu's pool
+            // reached 242 MB and this wrote all of it about twenty times
+            // every two hundred frames, which is staging the queue keeps
+            // until something is submitted.
+            let from = from.min(contents.len());
+
+            queue.write_buffer(buffer, from as u64, &contents[from..]);
+            pooling.written += (contents.len() - from) as u64;
 
             false
         }
-        Some(_) => {
-            *buffer = mesh_buffer(device, label, contents, usage);
+        Some(wants) => {
+            *buffer = mesh_buffer(device, label, usage, pool_room(wants));
+            queue.write_buffer(buffer, 0, contents);
+            pooling.made += 1;
+            pooling.written += contents.len() as u64;
 
             true
         }
     }
 }
 
+/// How big a pool buffer is made when it has to be made again: half again
+/// what is asked for, rounded up to what a copy must be aligned to.
+///
+/// **Because `room` asks for exactly what is wanted and never shrinks**,
+/// which is right for a surface that is the same size every frame and wrong
+/// for one that creeps. A mesh handed over with one more triangle than last
+/// time took a new buffer every time, and the one before it was dropped:
+/// xanadu's field pond and the baths' crust did that about twenty times
+/// every two hundred frames, each making and dropping some eighty five
+/// megabytes. This is the same bargain `instance_room` already struck, and
+/// for the same reason.
+fn pool_room(want: u64) -> u64 {
+    let wants = want + want / 2;
+    let over = wants % wgpu::COPY_BUFFER_ALIGNMENT;
+
+    wants + (wgpu::COPY_BUFFER_ALIGNMENT - over) % wgpu::COPY_BUFFER_ALIGNMENT
+}
+
+/// A pool buffer of the size asked for, which is room rather than contents:
+/// what goes in it is written after, from wherever it changed.
 fn mesh_buffer(
     device: &wgpu::Device,
     label: &str,
-    contents: &[u8],
     usage: wgpu::BufferUsages,
+    size: u64,
 ) -> wgpu::Buffer {
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        contents: if contents.is_empty() {
-            &[0; 4]
-        } else {
-            contents
-        },
+        size: size.max(wgpu::COPY_BUFFER_ALIGNMENT),
         usage,
+        mapped_at_creation: false,
     })
 }
 
@@ -7769,6 +7886,90 @@ mod tests {
             "the cube's top reads at {} and was moved to {}",
             10.0 - t,
             top
+        );
+    }
+
+    /// Spec 0149: what a creeping mesh costs is what changed, not what else
+    /// is in the building.
+    ///
+    /// **A mesh that creeps** is what xanadu's field pond and the baths'
+    /// crust of foam are: handed over every frame with a few more triangles
+    /// than last time. Each one used to take a new buffer and copy the whole
+    /// pool into it, so the same sixty updates cost twenty times as much in
+    /// a building with twenty times as much in it.
+    ///
+    /// So the measurement is two buildings and the same sixty updates. A
+    /// bound on the bytes would only say what today's numbers are; this says
+    /// the thing the fault was.
+    #[test]
+    fn a_creeping_mesh_costs_what_changed_and_not_what_else_is_pooled() {
+        /// `n` cubes in one mesh, so the count can be made to creep.
+        fn cubes(n: usize) -> MeshData {
+            let one = MeshData::cube();
+            let mut data = MeshData::default();
+
+            for _ in 0..n {
+                let over = data.vertices.len() as u32;
+
+                data.vertices.extend(one.vertices.iter().copied());
+                data.indices.extend(one.indices.iter().map(|i| i + over));
+            }
+
+            data
+        }
+
+        /// What sixty creeping updates cost with `others` other meshes in
+        /// the pool, and how much is in the pool when they start.
+        fn creeping(others: usize) -> Option<(Pooling, usize)> {
+            let mut renderer = pollster::block_on(Renderer::offscreen(16, 16))?;
+
+            for _ in 0..others {
+                renderer.add_mesh(&cubes(20));
+            }
+
+            let creeping = renderer.add_mesh(&cubes(1));
+            let before = renderer.pooling();
+            let pool = renderer.pooled_vertices.len();
+
+            for n in 1..=60 {
+                renderer.update_mesh(creeping, &cubes(n));
+            }
+
+            let now = renderer.pooling();
+
+            Some((
+                Pooling {
+                    made: now.made - before.made,
+                    written: now.written - before.written,
+                },
+                pool,
+            ))
+        }
+
+        let Some((small, few)) = creeping(4) else {
+            return;
+        };
+        let (big, many) = creeping(80).expect("the second renderer");
+
+        assert!(
+            many > few * 8,
+            "the two buildings hold {} and {} vertices and are meant to differ",
+            few,
+            many
+        );
+        assert!(
+            big.written < small.written * 3 / 2,
+            "the same sixty updates wrote {} bytes in the small building and {} in the big one",
+            small.written,
+            big.written
+        );
+        // **The big building and not the small one.** In the small one the
+        // creeping mesh is most of the pool, so half again of the pool is
+        // passed on most updates and the buffer is honestly made again.
+        assert!(
+            big.made <= 16,
+            "sixty creeping updates made {} buffers, and four is one growth of all four pools",
+            big.made
         );
     }
 
