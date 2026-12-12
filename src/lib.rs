@@ -1191,6 +1191,18 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
     };
 
     for frame in 0..frames {
+        // **What this frame's own work comes to**, the same reading the
+        // window loop takes and for the same reason: `worked` is the
+        // engine's number and the gap between frames is the display's.
+        //
+        // Offscreen there was no reading at all until spec 0148, so a
+        // `--cost` picture came back with `work 0.00 ms` on the plate and
+        // the only measurable thing about a pose was its GPU. A stutter is
+        // a spike in the work, which is the half that was missing, and the
+        // GPU half had been standing in for the whole: measured at one
+        // spot in xanadu the GPU reads 46 ms and the work 98.
+        let began = Instant::now();
+
         // **Before the frame they belong to, not after it.** A key pressed
         // at 1.4 is a key the frame at 1.4 already has down, which is what
         // a window does: the event arrives and the next redraw reads it.
@@ -1272,6 +1284,12 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
         } else {
             renderer.drew(&scene, &geometry, &text_renderer);
         }
+
+        // **And nothing told about the step**, which offscreen would be
+        // `PICTURE_STEP` and is a number this loop chose rather than one it
+        // measured. Left alone, the plate reads it as nought, which is
+        // what it is: there is no display out here to pace against.
+        renderer.worked(began.elapsed().as_secs_f32());
     }
 
     // The last frame is already drawn, so this only fetches it.
