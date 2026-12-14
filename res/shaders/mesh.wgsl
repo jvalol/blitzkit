@@ -438,6 +438,10 @@ fn vs_main(
     @location(13) sun: f32,
     @location(14) relief: f32,
     @location(15) unlit: f32,
+    /// How far this surface's picture is slid along its own u and v. Spec
+    /// 0150, and `Instance::drift` for why it is added here rather than in
+    /// the fragment stage.
+    @location(16) drift: vec2<f32>,
 ) -> VertexOutput {
     // **The eye comes off here and not on the CPU.** An instance is written
     // where it stands, so a kept run can be written once and drawn for as
@@ -452,7 +456,7 @@ fn vs_main(
     out.clip_position = uniforms.view_projection * world;
     out.color = color;
     out.normal = normalize(normal_matrix * normal);
-    out.uv = uv;
+    out.uv = uv + drift;
     out.world_position = world.xyz;
     out.model_position = position;
     out.shininess = shininess;

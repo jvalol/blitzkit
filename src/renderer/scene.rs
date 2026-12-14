@@ -184,6 +184,28 @@ pub struct Instance {
     /// Nought is the room lighting it, which is every surface every game on
     /// this engine has drawn, so not one pixel moved when the term arrived.
     pub unlit: f32,
+    /// How far this surface's picture is slid along its own u and v, in
+    /// units of the picture. Spec 0150.
+    ///
+    /// **Because a picture that moves is a picture, not a new picture.**
+    /// A surface whose texture has to change every frame is a bake and an
+    /// upload every frame, and what it is doing with them is moving a
+    /// pattern it already had. xanadu's rainbow is the case this was
+    /// written for: the bridge is light, and light that sits perfectly
+    /// still reads as painted plastic.
+    ///
+    /// Added in the vertex stage, so it costs one add a vertex and nothing
+    /// a fragment, and so everything downstream of `uv` sees the slid one:
+    /// spec 0144's relief marches from there, and a constant offset leaves
+    /// `dpdx` and `dpdy` alone, so the frame a bump map is read in does not
+    /// move with it.
+    ///
+    /// The sampler repeats, so a picture meant to slide has to meet itself
+    /// at its own edges. One that does not will show its seam going past.
+    ///
+    /// Nought and nought is where every picture in every game on this
+    /// engine already lay, so not one pixel moved when the term arrived.
+    pub drift: [f32; 2],
 }
 
 unsafe impl bytemuck::Pod for Instance {}
@@ -278,7 +300,8 @@ impl Instance {
             12 => Float32,
             13 => Float32,
             14 => Float32,
-            15 => Float32
+            15 => Float32,
+            16 => Float32x2
         ],
     };
 
@@ -295,6 +318,10 @@ impl Instance {
     /// A surface with no light of its own, which is all of them unless a
     /// game says otherwise. Spec 0105.
     pub const DEFAULT_GLOW: f32 = 0.0;
+
+    /// A picture lying where its quad put it, which is every picture in
+    /// every game on this engine unless one says otherwise. Spec 0150.
+    pub const NO_DRIFT: [f32; 2] = [0.0, 0.0];
 
     /// A surface the room lights, which is all of them unless a game says
     /// otherwise. Spec 0147.
@@ -404,6 +431,7 @@ impl Instance {
             sun: Self::NO_SUN,
             relief: Self::NO_RELIEF,
             unlit: Self::ROOM_LIT,
+            drift: Self::NO_DRIFT,
         }
     }
 
@@ -1374,6 +1402,37 @@ impl Scene {
         one.glow = glow;
 
         into.entry((mesh, texture, bump, TextureId::FLAT))
+            .or_default()
+            .push(one);
+    }
+
+    /// The same with its picture slid along its own u and v. Spec 0150.
+    ///
+    /// `drift` is in units of the picture, so a half is half the picture
+    /// however many metres of surface that is, and the sampler repeats:
+    /// a picture that is to slide has to meet itself at its own edges.
+    ///
+    /// **A push and not a setter**, like every other term here. What asks
+    /// for this is a surface that is moving rather than a surface that
+    /// happens to be textured, and the two read differently at the call.
+    pub fn push_drifting(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        shininess: f32,
+        drift: glam::Vec2,
+    ) {
+        let into = if self.into_reflections {
+            &mut self.reflected
+        } else {
+            &mut self.instances
+        };
+        let mut one = Instance::new(transform, color, shininess);
+        one.drift = drift.to_array();
+
+        into.entry((mesh, texture, TextureId::FLAT, TextureId::FLAT))
             .or_default()
             .push(one);
     }
@@ -2534,6 +2593,60 @@ mod tests {
         assert_eq!(white, vec![TextureId::WHITE], "the plain glow moved");
     }
 
+    /// Spec 0150: a drifting surface carries its slide, and every other
+    /// push leaves the picture where its quad put it.
+    ///
+    /// **The second half is the whole of why nothing moved.** The term is
+    /// added to every uv in the vertex stage, so a push that left it
+    /// uninitialised would slide a surface in one of sixteen games by
+    /// whatever was in that memory.
+    #[test]
+    fn only_a_drifting_surface_slides_its_picture() {
+        let mut scene = Scene::new();
+
+        scene.push_drifting(
+            MeshId(0),
+            TextureId(7),
+            &Transform::at(glam::Vec3::ZERO),
+            glam::Vec4::ONE,
+            0.0,
+            glam::vec2(0.25, -0.5),
+        );
+
+        let slid: Vec<[f32; 2]> = scene
+            .instances
+            .values()
+            .flatten()
+            .map(|one| one.drift)
+            .collect();
+
+        assert_eq!(slid, vec![[0.25, -0.5]], "the slide did not arrive");
+
+        // and the push every game calls leaves it alone
+        let mut plain = Scene::new();
+
+        plain.push_textured(
+            MeshId(0),
+            TextureId(7),
+            &Transform::at(glam::Vec3::ZERO),
+            glam::Vec4::ONE,
+            0.0,
+        );
+
+        let still: Vec<[f32; 2]> = plain
+            .instances
+            .values()
+            .flatten()
+            .map(|one| one.drift)
+            .collect();
+
+        assert_eq!(
+            still,
+            vec![Instance::NO_DRIFT],
+            "a plain picture came out sliding"
+        );
+    }
+
     #[test]
     fn the_tracer_holds_the_same_cap() {
         use crate::shaders::{says, TRACE};
@@ -3427,12 +3540,19 @@ mod tests {
     fn an_instance_is_small() {
         // four tightly packed columns, a color, a shininess, a strength, a
         // glow, spec 0119's two, spec 0120's one, spec 0123's one, spec
-        // 0144's one and spec 0147's one.
+        // 0144's one, spec 0147's one and spec 0150's two.
         assert_eq!(
             std::mem::size_of::<Instance>(),
-            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4
+            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8
         );
-        assert!(std::mem::size_of::<Instance>() <= 100);
+
+        // **A ceiling and not a measurement**, which is why it is round and
+        // why it moves when a term is added rather than tracking the sum
+        // above it. Every instance in every frame carries all of this, and
+        // the arcade's heaviest frame writes tens of thousands of them, so
+        // the thing worth noticing is a term that doubles the struct rather
+        // than a term that costs eight bytes.
+        assert!(std::mem::size_of::<Instance>() <= 112);
         assert_eq!(std::mem::offset_of!(Instance, color), 48);
         assert_eq!(std::mem::offset_of!(Instance, shininess), 64);
         assert_eq!(std::mem::offset_of!(Instance, specular), 68);
@@ -3442,6 +3562,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Instance, sun), 88);
         assert_eq!(std::mem::offset_of!(Instance, relief), 92);
         assert_eq!(std::mem::offset_of!(Instance, unlit), 96);
+        assert_eq!(std::mem::offset_of!(Instance, drift), 100);
 
         let attributes = Instance::DESC.attributes;
         assert_eq!(attributes[3].offset, 36);
@@ -3454,6 +3575,7 @@ mod tests {
         assert_eq!(attributes[10].offset, 88);
         assert_eq!(attributes[11].offset, 92);
         assert_eq!(attributes[12].offset, 96);
+        assert_eq!(attributes[13].offset, 100);
         assert_eq!(Instance::DESC.array_stride, Instance::SIZE);
     }
 
