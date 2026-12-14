@@ -1921,6 +1921,9 @@ mod relief {
                 &Transform::at(Vec3::ZERO).with_scale(vec3(FLOOR, 1.0, FLOOR)),
                 vec4(1.0, 1.0, 1.0, 1.0),
                 0.0,
+                // the shininess above is nought, so no highlight is drawn
+                // whatever this says
+                1.0,
                 relief,
                 // no glow, so the frame is the picture and nothing else
                 0.0,

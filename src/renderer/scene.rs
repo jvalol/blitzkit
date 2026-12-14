@@ -1333,6 +1333,12 @@ impl Scene {
     /// the bump map's alpha. Nought is [`push_bumped`](Self::push_bumped)
     /// exactly.
     ///
+    /// **And the strength of the highlight, like its bumped neighbour.** A
+    /// surface with depth has walls in it, and a wall sweeps the whole of
+    /// its angle in a texel or two, so a lobe that is tighter than a texel
+    /// lands on scattered ones and stipples. Nothing but the strength turns
+    /// that down, which xanadu's street found the hard way.
+    ///
     /// **And a glow, which no other bumped push carries.** The surface
     /// this was written for is xanadu's foam, in a room far too dark to
     /// light a crust at all: xanadu's spec 0205 bakes the bubbles' own light into
@@ -1353,6 +1359,7 @@ impl Scene {
         transform: &Transform,
         color: Vec4,
         shininess: f32,
+        specular: f32,
         relief: f32,
         glow: f32,
     ) {
@@ -1362,6 +1369,7 @@ impl Scene {
             &mut self.instances
         };
         let mut one = Instance::new(transform, color, shininess);
+        one.specular = specular;
         one.relief = relief;
         one.glow = glow;
 

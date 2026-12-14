@@ -87,3 +87,19 @@ slant.
   as a plate with a hard rim rather than a bubble with depth. Relief wants a
   surface the engine lights. The foam gets one only if that room gets enough
   light to shade a bubble, and how light that room is is Jake's.
+
+## And the strength of the highlight with it
+
+xanadu's street is the first surface to use this, a year's worth of reasons
+after the foam that asked for it could not. It brought one term back with it.
+
+A surface with depth has walls in it, and a wall sweeps the whole of its
+angle in a texel or two. A lobe tighter than a texel then lands on scattered
+ones rather than drawing a line, which reads as stippling along every joint,
+and widening the lobe makes it worse because a wider lobe lights more of the
+wall: measured on that street, 608 blown pixels at a pinpoint against 1532 at
+a lobe five times wider. Only the strength turns it down, so `push_in_relief`
+says it, as `push_bumped_surface` does.
+
+The one caller before this was the picture test, whose shininess is nought,
+so no highlight is drawn whatever the strength says.
