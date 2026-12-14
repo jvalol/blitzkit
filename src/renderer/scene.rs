@@ -1273,15 +1273,57 @@ impl Scene {
         color: Vec4,
         shininess: f32,
     ) {
+        self.push_bumped_surface(
+            mesh,
+            texture,
+            bump,
+            transform,
+            color,
+            shininess,
+            Instance::DEFAULT_SPECULAR,
+        );
+    }
+
+    /// The same, saying how strong the highlight is as well as how tight.
+    /// Spec 0012.
+    ///
+    /// `specular` is nought to one and multiplies the lobe. One is what
+    /// [`push_bumped`] hands out, which is why nothing moved when this
+    /// arrived.
+    ///
+    /// **A bumped surface is the one that needs it.** Tightening the lobe is
+    /// what a smooth surface has instead of dimming it, and on a smooth
+    /// surface the two look alike: a tighter lobe is a smaller bright patch.
+    /// Bend the normal a few degrees a centimetre and they part. Every bump
+    /// that faces the sun now catches, so the surface wears a sheet of
+    /// highlight whose tightness only decides how the sheet is speckled, and
+    /// nothing short of the strength turns it down. Xanadu's street was a
+    /// field of wet plastic cobbles at every shininess this engine has.
+    ///
+    /// [`push_bumped`]: Scene::push_bumped
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_bumped_surface(
+        &mut self,
+        mesh: MeshId,
+        texture: TextureId,
+        bump: TextureId,
+        transform: &Transform,
+        color: Vec4,
+        shininess: f32,
+        specular: f32,
+    ) {
         let into = if self.into_reflections {
             &mut self.reflected
         } else {
             &mut self.instances
         };
 
+        let mut instance = Instance::new(transform, color, shininess);
+        instance.specular = specular;
+
         into.entry((mesh, texture, bump, TextureId::FLAT))
             .or_default()
-            .push(Instance::new(transform, color, shininess));
+            .push(instance);
     }
 
     /// The same with depth in its bump map, so the picture does not lie in
@@ -3405,6 +3447,59 @@ mod tests {
         assert_eq!(attributes[11].offset, 92);
         assert_eq!(attributes[12].offset, 96);
         assert_eq!(Instance::DESC.array_stride, Instance::SIZE);
+    }
+
+    /// Spec 0012: a bumped surface can say how strong its highlight is, and
+    /// the plain bumped push still hands out the default.
+    ///
+    /// **Both halves, because the point of the pair is that one moved and
+    /// one did not.** A strength that does not reach the instance is a knob
+    /// wired to nothing, and a `push_bumped` that quietly stopped handing
+    /// out `DEFAULT_SPECULAR` would change every bumped surface in sixteen
+    /// games without a line of theirs being touched.
+    #[test]
+    fn a_bumped_surface_says_how_strong_its_highlight_is() {
+        let mut scene = Scene::new();
+        let put = Transform::at(glam::Vec3::ZERO);
+
+        scene.push_bumped(
+            MeshId(0),
+            TextureId::WHITE,
+            TextureId::FLAT,
+            &put,
+            Vec4::ONE,
+            8.0,
+        );
+        scene.push_bumped_surface(
+            MeshId(1),
+            TextureId::WHITE,
+            TextureId::FLAT,
+            &put,
+            Vec4::ONE,
+            8.0,
+            0.11,
+        );
+
+        let strength = |mesh: usize| {
+            scene
+                .instances
+                .iter()
+                .find(|(&(id, _, _, _), _)| id == MeshId(mesh))
+                .map(|(_, run)| run.first().expect("a pushed instance").specular)
+                .expect("the mesh that was pushed")
+        };
+
+        assert_eq!(
+            strength(0),
+            Instance::DEFAULT_SPECULAR,
+            "a plain bumped push no longer hands out the default strength, so every \
+             bumped surface in every game has moved"
+        );
+        assert_eq!(
+            strength(1),
+            0.11,
+            "the strength a bumped push was given did not reach its instance"
+        );
     }
 
     /// Spec 0123: a sky takes none of the sun unless it asks for some.

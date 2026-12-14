@@ -181,6 +181,20 @@ other side, and both are now sayable: `push_surface(.., 0.0, 1.0)` is a
 matte surface and `push_surface(.., 96.0, 0.0)` is a tight lobe turned off.
 They agree, and the test says so.
 
+**And a bumped surface is the one that needs it.** `push_surface` says both
+numbers and takes no bump map; `push_bumped` takes a bump map and says only
+the width. Xanadu's street wanted both and there was no push for it, so its
+cobbles were a field of wet plastic at every shininess this engine has.
+
+On a smooth surface the two numbers look alike, because a tighter lobe is a
+smaller bright patch and dimming it is a fainter one, and either will do.
+Bend the normal a few degrees a centimetre and they part: every bump facing
+the sun catches, so the surface wears a sheet of highlight whose tightness
+only decides how that sheet is speckled. Nothing short of the strength turns
+it down. `push_bumped_surface` says both, and `push_bumped` is now that call
+with `DEFAULT_SPECULAR`, so there is one place that knows the bracket and no
+game moved.
+
 **Both copies, or neither.** The three `shade` functions in `lighting.rs`
 take the strength as well, because this spec has said since it was written
 that they and the fragment stage are two copies of one calculation kept in
