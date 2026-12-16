@@ -293,6 +293,13 @@ pub fn recording() -> Option<std::path::PathBuf> {
     RECORDING.get().cloned().flatten()
 }
 
+/// Nothing in a browser, where there is no file to write a run into and
+/// [`mark`] is already a no-op.
+#[cfg(target_arch = "wasm32")]
+pub fn recording() -> Option<std::path::PathBuf> {
+    None
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 static RECORDING: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
