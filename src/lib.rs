@@ -272,8 +272,29 @@ pub fn start(title: &str, game: Box<dyn Game>) {
 /// the log it is reading.
 #[cfg(not(target_arch = "wasm32"))]
 fn recording_to(title: &str) -> Option<std::path::PathBuf> {
-    recording_path(one_argument("--record"), asked_to_play().is_some(), title)
+    let to = recording_path(one_argument("--record"), asked_to_play().is_some(), title);
+    let _ = RECORDING.set(to.clone());
+
+    to
 }
+
+/// Where this run is being written down, for a game that wants to say so.
+///
+/// **One place decides it.** The clip key asked `--record` itself, which
+/// was the same answer while the flag was what opened the log and the
+/// wrong one the moment it stopped being: the engine was recording and
+/// the game said nothing was. This is that answer, and the game reads it
+/// rather than working it out again.
+///
+/// `None` before a window opens and on a run that draws frames rather
+/// than opening one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn recording() -> Option<std::path::PathBuf> {
+    RECORDING.get().cloned().flatten()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static RECORDING: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
 /// The same, as the question rather than the answers, so it can be asked
 /// without a command line.
