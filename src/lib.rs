@@ -245,13 +245,56 @@ pub fn start(title: &str, game: Box<dyn Game>) {
         game,
         running: None,
         #[cfg(not(target_arch = "wasm32"))]
-        recording: one_argument("--record")
-            .and_then(|to| Recording::new(std::path::Path::new(&to))),
+        recording: recording_to(title).as_deref().and_then(Recording::new),
         arriving: Rc::new(RefCell::new(None)),
         asked: false,
     };
 
     run(event_loop, app);
+}
+
+/// Where this run writes its keys down.
+///
+/// **Somewhere always, because a run you cannot clip is a fault you
+/// cannot hand back.** Jake, 2026-12-16: *i should always be able to
+/// record a clip if i'm running it.* He could not: the clip key marks a
+/// log, `--record` was what opened one, and a run started without it
+/// answered *nothing is being recorded, so there is nothing to mark* at
+/// the moment he had something to show. Now the flag says where the log
+/// goes and its absence no longer says whether there is one.
+///
+/// Under the temp directory and named for the game, so two games running
+/// at once do not write over each other and neither needs a path typed
+/// at it. A run started again writes over its own last log, which is what
+/// a scratch file is for: `--record` is still how a log is kept.
+///
+/// **Nothing while `--play` is replaying one**, or a replay writes over
+/// the log it is reading.
+#[cfg(not(target_arch = "wasm32"))]
+fn recording_to(title: &str) -> Option<std::path::PathBuf> {
+    recording_path(one_argument("--record"), asked_to_play().is_some(), title)
+}
+
+/// The same, as the question rather than the answers, so it can be asked
+/// without a command line.
+#[cfg(not(target_arch = "wasm32"))]
+fn recording_path(
+    asked: Option<String>,
+    replaying: bool,
+    title: &str,
+) -> Option<std::path::PathBuf> {
+    if let Some(to) = asked {
+        return Some(std::path::PathBuf::from(to));
+    }
+
+    (!replaying).then(|| std::env::temp_dir().join(format!("{}.play", title)))
+}
+
+/// Whether anything is writing this run down, which is the question
+/// [`mark`] asks and not where it goes.
+#[cfg(not(target_arch = "wasm32"))]
+fn recording_at_all() -> bool {
+    one_argument("--record").is_some() || asked_to_play().is_none()
 }
 
 /// How big a picture `--picture-to` draws, and how long it runs first.
@@ -977,15 +1020,15 @@ fn playing_form(said: &[String], path: &std::path::Path) -> Vec<String> {
 /// marked recording plays back exactly as an unmarked one. What the mark is
 /// for is the eye reading the file.
 ///
-/// Nothing happens if `--record` was not asked for: there is no log to write
-/// into, and a game that marks anyway is a game that works either way.
+/// Nothing happens while a run is replaying another, which is the one case
+/// with no log to write into.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn mark(said: &str) {
     // **Dropped where there is no log**, or a run nobody is recording keeps
     // every mark it was ever given for a recording that never starts.
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-    if !*ASKED.get_or_init(|| one_argument("--record").is_some()) {
+    if !*ASKED.get_or_init(recording_at_all) {
         return;
     }
 
@@ -2956,5 +2999,31 @@ mod opening_tests {
     #[test]
     fn a_game_that_says_nothing_opens_in_a_window() {
         assert_eq!(Opening::default(), Opening::Window);
+    }
+
+    /// A run records whether or not it was asked to, so the clip key
+    /// always has a log to mark.
+    ///
+    /// **Jake, 2026-12-16: *i should always be able to record a clip if
+    /// i'm running it.*** The control is the replay: that one records
+    /// nothing, because the file it would write is the file it is
+    /// reading.
+    #[test]
+    fn a_run_writes_itself_down_wherever_it_can() {
+        assert_eq!(
+            recording_path(Some("/tmp/asked.play".to_string()), false, "game"),
+            Some(std::path::PathBuf::from("/tmp/asked.play")),
+            "--record asked for a file and did not get it",
+        );
+        assert_eq!(
+            recording_path(None, false, "game"),
+            Some(std::env::temp_dir().join("game.play")),
+            "a run nobody pointed anywhere wrote itself down nowhere",
+        );
+        assert_eq!(
+            recording_path(None, true, "game"),
+            None,
+            "a replay recorded over the log it was reading",
+        );
     }
 }

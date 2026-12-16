@@ -19,8 +19,20 @@ frame.
 
 ## Behavior
 
-**`--record <file>` writes one line a key**, in the shape spec 0080 reads:
-`<seconds> <down|up> <key>`.
+**Every run writes one line a key**, in the shape spec 0080 reads:
+`<seconds> <down|up> <key>`. `--record <file>` says where the lines go.
+Without it they go to the temp directory under the game's own name, which
+is a scratch file: the next run of that game writes over it.
+
+**Because a run you cannot clip is a fault you cannot hand back.** The
+flag was what opened the log as well as placing it, so a run started
+without it could not be marked, and spec 0125's clip key answered
+*nothing is being recorded, so there is nothing to mark* at the moment
+there was something to show. Jake, 2026-12-16: *i should always be able
+to record a clip if i'm running it.*
+
+**Except while `--play` is replaying one**, where the file a default
+would write is the file being read.
 
 **In the game's own time, not the clock's.** The seconds are the `dt` the
 game has been given, added up. A wall clock would be the time the machine
@@ -47,6 +59,8 @@ varies and a replay's does not.
 
 - What a recording writes is what a replay
   reads. — `tests::a_recording_can_be_played_back`
+- A run writes itself down whether or not it was
+  asked to. — `opening_tests::a_run_writes_itself_down_wherever_it_can`
 
 ### Verified by hand
 
