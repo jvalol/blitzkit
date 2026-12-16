@@ -55,6 +55,14 @@ game's own business: one that steps its world on a fixed step gets it, one
 that multiplies by `dt` starts the same and drifts, because a window's `dt`
 varies and a replay's does not.
 
+**And the run before this one is kept**, under the same name and a `.1`.
+A run is written down whether or not it was asked for, so the next run
+lands on the last one, and the next run is exactly what curiosity does:
+Jake played on 2026-12-16, saw the camera do something he could not
+explain, ran it again to look closer, and the run he meant to hand over
+was gone. One deep, because the thing it is for is the run you have just
+taken. `the_run_before_this_one_is_kept`.
+
 ## Acceptance criteria
 
 - What a recording writes is what a replay

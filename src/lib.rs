@@ -273,9 +273,33 @@ pub fn start(title: &str, game: Box<dyn Game>) {
 #[cfg(not(target_arch = "wasm32"))]
 fn recording_to(title: &str) -> Option<std::path::PathBuf> {
     let to = recording_path(one_argument("--record"), asked_to_play().is_some(), title);
+
+    if let Some(to) = to.as_deref() {
+        kept_the_last_one(to);
+    }
+
     let _ = RECORDING.set(to.clone());
 
     to
+}
+
+/// Moves the run before this one aside, to the same name and a `.1`.
+///
+/// **Because a run is written down whether or not it was asked for**, so
+/// the next run lands on the last one. Jake played, saw the camera do
+/// something he could not explain, ran it again to look closer, and the
+/// run he meant to hand over was gone. A record that only lasts until you
+/// are curious is not much of a record, and the second run is exactly
+/// what curiosity does.
+///
+/// One deep, because the thing it is for is the run you have just taken.
+#[cfg(not(target_arch = "wasm32"))]
+fn kept_the_last_one(to: &std::path::Path) {
+    let mut keep = to.as_os_str().to_owned();
+
+    keep.push(".1");
+
+    let _ = std::fs::rename(to, std::path::PathBuf::from(keep));
 }
 
 /// Where this run is being written down, for a game that wants to say so.
@@ -3053,5 +3077,40 @@ mod opening_tests {
             None,
             "a replay recorded over the log it was reading",
         );
+    }
+
+    /// Spec 0081: the run before this one is still there, under a `.1`.
+    ///
+    /// **Jake lost one to this on 2026-12-16.** He played, saw something,
+    /// ran it again to look closer, and the second run had written over
+    /// the first. The control is the second call: with nothing at the
+    /// name there is nothing to keep, and the `.1` of the first is left
+    /// where it is rather than replaced by a hole.
+    #[test]
+    fn the_run_before_this_one_is_kept() {
+        let to = std::env::temp_dir().join(format!("kept-{}.play", std::process::id()));
+        let keep = std::path::PathBuf::from(format!("{}.1", to.display()));
+
+        std::fs::write(&to, "the first run").expect("a file to write");
+        // the control: with this line taken out the first run is still at
+        // `to` and nothing is at `.1`
+        kept_the_last_one(&to);
+
+        assert!(!to.exists(), "the run was left where the next one lands");
+        assert_eq!(
+            std::fs::read_to_string(&keep).ok().as_deref(),
+            Some("the first run"),
+            "the run before this one was not kept",
+        );
+
+        kept_the_last_one(&to);
+
+        assert_eq!(
+            std::fs::read_to_string(&keep).ok().as_deref(),
+            Some("the first run"),
+            "keeping nothing at all threw the kept run away",
+        );
+
+        let _ = std::fs::remove_file(&keep);
     }
 }
