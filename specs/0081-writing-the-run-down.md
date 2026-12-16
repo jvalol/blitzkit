@@ -69,6 +69,9 @@ taken. `the_run_before_this_one_is_kept`.
   reads. — `tests::a_recording_can_be_played_back`
 - A run writes itself down whether or not it was
   asked to. — `opening_tests::a_run_writes_itself_down_wherever_it_can`
+- The run before this one is kept under a `.1`, so a second look at a
+  fault does not write over the run that showed
+  it. — `opening_tests::the_run_before_this_one_is_kept`
 
 ### Verified by hand
 
