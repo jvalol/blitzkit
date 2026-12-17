@@ -22,7 +22,7 @@ use crate::{Asked, Options};
 /// not an option and a typo did nothing at all. The words are the same words;
 /// where they sit on the line is worked out where they are printed.
 pub const OPTIONS: Options = Options {
-    says: "Every game built on blitzkit takes these:",
+    says: "Every game built on blitzkit takes these, and writes down every run:",
     each: &[
         Asked {
             name: "--help",
@@ -34,7 +34,7 @@ pub const OPTIONS: Options = Options {
             name: "--record",
             also: "",
             takes: "<file>",
-            says: "write the keys of this run to a file",
+            says: "where to put this run, not the temp folder",
         },
         Asked {
             name: "--play",
