@@ -3,7 +3,7 @@
 //! Right-handed with y up, and the projection is where that becomes the
 //! screen's coordinates. See `specs/0008-camera.md`.
 
-use crate::collision::Ray;
+use crate::collision::{Aabb, Ray};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
 /// What a camera can see, as six planes facing inward.
@@ -86,6 +86,31 @@ impl Frustum {
         self.sides
             .iter()
             .all(|side| Vec3::new(side.x, side.y, side.z).dot(at) + side.w >= radius)
+    }
+
+    /// Whether any part of a box is inside.
+    ///
+    /// **Because a sphere round a long thin thing is nearly all air.**
+    /// Spec 0151. The renderer culls by sphere and is right to: it asks
+    /// the question once per instance and a sphere is four operations.
+    /// A caller that asks it a handful of times a frame can afford the
+    /// box, and for a brook a hundred and sixty metres long and three
+    /// across the difference is the whole answer, the sphere round it
+    /// reaching eighty metres in every direction.
+    ///
+    /// Taken a plane at a time, against the corner of the box furthest
+    /// along that plane's own normal: if even that corner is behind the
+    /// plane, the whole box is. Says yes to some boxes that are wholly
+    /// outside, in the corners where two planes both pass them, which is
+    /// `holds_sphere`'s error and is the right way round for the reason
+    /// written there.
+    pub fn holds_aabb(&self, held: Aabb) -> bool {
+        self.sides.iter().all(|side| {
+            let normal = Vec3::new(side.x, side.y, side.z);
+            let far = Vec3::select(normal.cmpge(Vec3::ZERO), held.max, held.min);
+
+            normal.dot(far) + side.w >= 0.0
+        })
     }
 
     /// Whether a point is inside.
@@ -514,6 +539,46 @@ impl Default for Camera {
 
 #[cfg(test)]
 mod tests {
+
+    /// Spec 0151: a box is held by where the box is, not by where a
+    /// sphere round it would reach.
+    ///
+    /// The brook is the case that wanted this. A hundred and sixty metres
+    /// of water three metres across, off to one side: the sphere round it
+    /// has a radius of eighty and is in front of you from almost
+    /// anywhere, and the box is not.
+    #[test]
+    fn a_frustum_holds_a_box_by_the_box() {
+        let mut camera = Camera::new();
+        camera.position = Vec3::ZERO;
+        camera.look_at(-Vec3::Z);
+        camera.fov_y = 60f32.to_radians();
+
+        let seen = camera.frustum();
+        let ahead = Aabb::new(Vec3::new(-1.0, -1.0, -20.0), Vec3::new(1.0, 1.0, -10.0));
+        let behind = Aabb::new(Vec3::new(-1.0, -1.0, 10.0), Vec3::new(1.0, 1.0, 20.0));
+
+        assert!(seen.holds_aabb(ahead), "straight ahead");
+        assert!(!seen.holds_aabb(behind), "at your back");
+
+        // and the one the sphere cannot tell: a long thin run beside you,
+        // wholly out of view, whose sphere reaches across the whole
+        // picture.
+        let alongside = Aabb::new(Vec3::new(80.0, -1.0, -80.0), Vec3::new(83.0, 1.0, 80.0));
+        let (middle, radius) = (
+            (alongside.min + alongside.max) * 0.5,
+            (alongside.max - alongside.min).length() * 0.5,
+        );
+
+        assert!(
+            !seen.holds_aabb(alongside),
+            "a run of water off to the side is not in front of you"
+        );
+        assert!(
+            seen.holds_sphere(middle, radius),
+            "and the sphere round it says it is, which is why this exists"
+        );
+    }
 
     /// Spec 0050: a frustum holds what is in front of it and not what is
     /// behind.
