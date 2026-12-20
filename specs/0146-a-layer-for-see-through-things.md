@@ -31,9 +31,9 @@ between them by rounding.
 
 A mesh carries `over`, which is how late it is drawn among the see-through
 things. Nought is among the world's own and is where every mesh starts;
-`OVER_ALL` is over all of them and is where `add_shell_mesh` puts a shell,
-which is spec 0099 unchanged and stated in the general lever rather than
-beside it. `Renderer::draw_over` is how a game asks for one of the rungs
+`OVER_THE_WORLD` is over all of them and is where `add_shell_mesh` puts a
+shell, which is spec 0099 unchanged and stated in the general lever rather
+than beside it. `Renderer::draw_over` is how a game asks for one of the rungs
 between. A number above `OVER_ALL` is held at the top rather than dropped out
 of the picture.
 
@@ -54,15 +54,24 @@ xanadu answers that by asking for one coat twice as thick.
 The solid batches are walked with the same loop, which they do not need, the
 depth buffer ordering that pass whatever order it is drawn in.
 
-`OVER_ALL` is four, which is the deepest stack anything has asked for: the
-baths are water, crust, bubbles and steam at nought to three, and a shell is
-over the lot. Raising it costs one more walk of a frame's batch list.
+`OVER_THE_WORLD` is four, which is the deepest stack anything has asked for:
+the baths are water, crust, bubbles and steam at nought to three, and a shell
+is over the lot. Raising it costs one more walk of a frame's batch list.
+
+`OVER_ALL` is five, and is over the shell. **Because over the world is the
+wrong answer for a thing that leaves it.** This was `OVER_THE_WORLD` and said
+in the same breath as it until 2026-12-20, when xanadu's Bifröst climbed past
+the sky: the bridge reaches 2,600 metres, that world's highest cloud deck
+hangs at a thousand, and the rail at the top of the climb had cloud painted
+over it a metre from the eye. Jake: *clouds appear over it*. A game puts a
+thing that stands above its own sky here.
 
 ## Acceptance criteria
 
 - a mesh given a layer is drawn after one in a lower layer, whatever order the two were made in — `renderer::asked::a_see_through_mesh_is_drawn_in_the_layer_it_was_given`
 - a shell of sky is still drawn over what is under it — `renderer::asked::a_shell_of_sky_is_drawn_over_what_is_under_it`
-- and is still a sky, now at the top layer — `renderer::asked::a_shell_of_sky_is_a_sky`
+- and is still a sky, now at `OVER_THE_WORLD` — `renderer::asked::a_shell_of_sky_is_a_sky`
+- a mesh at `OVER_ALL` is drawn over a shell of sky, whatever order the two were made in — `renderer::asked::a_mesh_at_the_top_layer_is_drawn_over_a_shell`
 
 ## Out of scope
 

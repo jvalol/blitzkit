@@ -353,17 +353,30 @@ pub struct Pooling {
     pub written: u64,
 }
 
-/// The highest layer a see-through mesh can be drawn in, per spec 0146, and
-/// the one a shell of sky sits in.
+/// The layer a shell of sky sits in, per spec 0099: over everything the
+/// world has in it.
 ///
-/// **Four, because four is the deepest stack anything has asked for.**
+/// **Four, because four is the deepest stack anything had asked for.**
 /// xanadu's baths are water, then the crust of foam over it, then the
 /// bubbles standing on the crust, then the steam coming off it, which is
-/// nought to three, and spec 0099's cloud deck is over the lot. Raise it
-/// again when something wants a fifth rung: what that costs is one more
-/// walk of a frame's batch list, and `draw_over` holds anything above it
-/// at the top rather than dropping it out of the picture.
-pub const OVER_ALL: u8 = 4;
+/// nought to three, and a cloud deck is over the lot.
+pub const OVER_THE_WORLD: u8 = 4;
+
+/// The highest layer a see-through mesh can be drawn in, per spec 0146.
+///
+/// **Five, because something stands over the sky's own decks.** This was
+/// [`OVER_THE_WORLD`] and said in the same breath as it until 2026-12-20,
+/// when xanadu's Bifröst climbed past them: the bridge reaches 2,600
+/// metres and the highest of that world's cloud decks hangs at a
+/// thousand, so a rail a metre from the eye had cloud painted over it.
+/// Jake: *clouds appear over it*. Over the world is the right answer for
+/// everything that is in the world and the wrong one for a thing that
+/// leaves it.
+///
+/// Raise it again when something wants a seventh rung: what that costs is
+/// one more walk of a frame's batch list, and `draw_over` holds anything
+/// above it at the top rather than dropping it out of the picture.
+pub const OVER_ALL: u8 = 5;
 
 struct GpuMesh {
     /// Spec 0075: drawn by the water pipelines rather than the ordinary ones.
@@ -2371,14 +2384,16 @@ impl Renderer {
     /// avoid.
     pub fn add_shell_mesh(&mut self, data: &MeshData) -> MeshId {
         let id = self.add_sky_mesh(data);
-        self.draw_over(id, OVER_ALL);
+        self.draw_over(id, OVER_THE_WORLD);
 
         id
     }
 
     /// Says how late a see-through mesh is drawn among the others, per spec
     /// 0146. Nought is among the world's own and is where every mesh starts;
-    /// [`OVER_ALL`] is over all of them and is where a shell sits.
+    /// [`OVER_THE_WORLD`] is over all of them and is where a shell sits,
+    /// and [`OVER_ALL`] is over even that, for a thing that stands higher
+    /// than the sky's own decks.
     ///
     /// **Because the order it has otherwise is an accident.** Batches are
     /// walked in mesh order, and a mesh's id is the order its vertices were
@@ -10440,7 +10455,7 @@ mod asked {
         let shell = renderer.add_shell_mesh(&flat);
 
         assert!(renderer.meshes[sky.0].sky && renderer.meshes[sky.0].over == 0);
-        assert!(renderer.meshes[shell.0].sky && renderer.meshes[shell.0].over == OVER_ALL);
+        assert!(renderer.meshes[shell.0].sky && renderer.meshes[shell.0].over == OVER_THE_WORLD);
     }
 
     /// Spec 0146: a see-through mesh put in a higher layer is drawn after
@@ -10595,6 +10610,92 @@ mod asked {
             red > blue,
             "a layer up, the near sheet reads r {} b {} where the control \
              read r {} b {}: it is still being drawn under the far one",
+            red,
+            blue,
+            was_red,
+            was_blue
+        );
+    }
+
+    /// Spec 0146: and a mesh at the top layer is drawn over a shell of
+    /// sky, which is where a thing that stands above the cloud goes.
+    ///
+    /// **Because over the world is the wrong answer for a thing that
+    /// leaves it.** xanadu's Bifröst reaches 2,600 metres and the highest
+    /// of that world's cloud decks hangs at a thousand, so the rail at the
+    /// top of the climb had cloud painted on it a metre from the eye.
+    /// Jake, 2026-12-20: *clouds appear over it*.
+    ///
+    /// **With its own negative control in the test.** The same frame is
+    /// drawn twice and the only thing that differs is the one call: left
+    /// alone, the shell is over the lot and paints over the near sheet,
+    /// which is the fault this answers.
+    #[test]
+    fn a_mesh_at_the_top_layer_is_drawn_over_a_shell() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(32, 32)) else {
+            return;
+        };
+
+        let up = [0.0, 1.0, 0.0];
+        let sheet = |z: f32| {
+            crate::mesh::MeshData::new(
+                vec![
+                    crate::mesh::Vertex::new([-4.0, -4.0, z], up, [0.0, 1.0]),
+                    crate::mesh::Vertex::new([4.0, -4.0, z], up, [1.0, 1.0]),
+                    crate::mesh::Vertex::new([4.0, 4.0, z], up, [1.0, 0.0]),
+                    crate::mesh::Vertex::new([-4.0, 4.0, z], up, [0.0, 0.0]),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            )
+        };
+        // the near one made first, so nothing but the layers can be what
+        // puts the shell behind it
+        let near = renderer.add_mesh(&sheet(-1.0));
+        let shell = renderer.add_shell_mesh(&sheet(-2.0));
+
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let mut scene = Scene::new();
+        scene.light.intensity = 0.0;
+        scene.light.ambient = glam::Vec3::ONE;
+        scene.push_colored(
+            near,
+            &crate::mesh::Transform::default(),
+            glam::vec4(1.0, 0.0, 0.0, 0.5),
+        );
+        scene.push_colored(
+            shell,
+            &crate::mesh::Transform::default(),
+            glam::vec4(0.0, 0.0, 1.0, 0.5),
+        );
+
+        let at = ((16 * 32) + 16) * 4;
+        let control = renderer.picture(&scene, &geometry, &text).pixels;
+        let (was_red, was_blue) = (control[at], control[at + 2]);
+
+        renderer.draw_over(near, OVER_ALL);
+
+        let shot = renderer.picture(&scene, &geometry, &text).pixels;
+        let (red, blue) = (shot[at], shot[at + 2]);
+
+        assert!(
+            was_blue > was_red,
+            "the control reads r {} b {}: the shell was already drawn \
+             under the near sheet, so this test is not testing anything",
+            was_red,
+            was_blue
+        );
+        assert!(
+            red > blue,
+            "at the top layer the near sheet reads r {} b {} where the \
+             control read r {} b {}: a cloud deck is still painting over \
+             what stands above it",
             red,
             blue,
             was_red,
