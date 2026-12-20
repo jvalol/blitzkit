@@ -10458,13 +10458,6 @@ mod asked {
         assert!(renderer.meshes[shell.0].sky && renderer.meshes[shell.0].over == OVER_THE_WORLD);
     }
 
-    /// Spec 0146: a see-through mesh put in a higher layer is drawn after
-    /// one in a lower, whatever order the two were made in.
-    ///
-    /// **With its own negative control in the test.** The same frame is
-    /// drawn twice, and the only thing that differs is the one call: left
-    /// alone, the far sheet is the later mesh and paints over the near one,
-    /// which is the fault this answers.
     /// Spec 0147: a surface that is its own light does not change when the
     /// room's does, and one that merely glows does.
     ///
@@ -10545,6 +10538,13 @@ mod asked {
         );
     }
 
+    /// Spec 0146: a see-through mesh put in a higher layer is drawn after
+    /// one in a lower, whatever order the two were made in.
+    ///
+    /// **With its own negative control in the test.** The same frame is
+    /// drawn twice, and the only thing that differs is the one call: left
+    /// alone, the far sheet is the later mesh and paints over the near one,
+    /// which is the fault this answers.
     #[test]
     fn a_see_through_mesh_is_drawn_in_the_layer_it_was_given() {
         let Some(mut renderer) = pollster::block_on(Renderer::offscreen(32, 32)) else {
