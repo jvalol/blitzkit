@@ -11,40 +11,40 @@
 # and replaced the first time anything is remade.
 #
 # file	engine	made
-chain.mp4	043b343	-	2026-12-08T06:59	-
-chain.png	043b343	-	2026-12-08T06:59	-
-cubes.mp4	043b343	-	2026-12-08T06:58	-
-cubes.png	043b343	-	2026-12-08T06:58	-
-examples.png	a421a4a	-	2026-12-08T07:38	-
-games.png	5f86ca1	-	2026-12-08T07:15	3b353f63:games/cairn/media/screenshot.png games/carom/media/screenshot.png games/cascada/media/screenshot.png games/lantern/media/screenshot.png games/marble/media/screenshot.png games/monty/media/screenshot.png games/pong/media/screenshot.png games/poolhall/media/screenshot.png games/securitysweep/media/screenshot.png games/slider/media/screenshot.png games/snake/media/screenshot.png games/starry/media/screenshot.png games/tessera/media/screenshot.png
-hilbert.mp4	043b343	-	2026-12-08T06:59	-
-hilbert.png	043b343	-	2026-12-08T06:59	-
-klein-glass.mp4	043b343	-	2026-12-08T06:58	-
-klein-glass.png	043b343	-	2026-12-08T06:58	-
-klein.mp4	043b343	-	2026-12-08T06:58	-
-klein.png	043b343	-	2026-12-08T06:58	-
-knot.mp4	043b343	-	2026-12-08T06:59	-
-knot.png	043b343	-	2026-12-08T06:59	-
-load.mp4	043b343	-	2026-12-08T07:00	-
-load.png	043b343	-	2026-12-08T07:00	-
-menger.mp4	043b343	-	2026-12-08T06:59	-
-menger.png	043b343	-	2026-12-08T06:59	-
-orbit.mp4	043b343	-	2026-12-08T07:02	-
-orbit.png	043b343	-	2026-12-08T07:02	-
-ripple.mp4	043b343	-	2026-12-08T06:59	-
-ripple.png	043b343	-	2026-12-08T06:59	-
-rolling.mp4	043b343	-	2026-12-08T06:58	-
-rolling.png	043b343	-	2026-12-08T06:58	-
-rooms.png	5f86ca1	-	2026-12-08T07:15	ebd8b423:xanadu/media/screenshot.png xanadu/media/rooms/nook.png xanadu/media/rooms/cellar.png xanadu/media/rooms/baths.png xanadu/media/rooms/garden.png xanadu/media/rooms/pond.png xanadu/media/rooms/gallery.png xanadu/media/rooms/back-room.png xanadu/media/rooms/mirrors.png xanadu/media/rooms/glass.png xanadu/media/rooms/bridge.png xanadu/media/rooms/valhalla-hall.png xanadu/media/rooms/tesseract.png
-sierpinski.mp4	043b343	-	2026-12-08T06:59	-
-sierpinski.png	043b343	-	2026-12-08T06:59	-
-stacking.mp4	043b343	-	2026-12-08T06:58	-
-stacking.png	043b343	-	2026-12-08T06:58	-
-teapot-glass.mp4	043b343	-	2026-12-08T06:58	-
-teapot-glass.png	043b343	-	2026-12-08T06:58	-
-teapot.mp4	043b343	-	2026-12-08T06:58	-
-teapot.png	043b343	-	2026-12-08T06:58	-
-tunnel.mp4	043b343	-	2026-12-08T06:58	-
-tunnel.png	043b343	-	2026-12-08T06:58	-
-xanadu.mp4	a421a4a	xanadu@4b4200e	2026-12-08T07:38	-
-xanadu.png	a421a4a	xanadu@4b4200e	2026-12-08T07:38	-
+chain.mp4	e087495	-	2026-12-20T23:29	-
+chain.png	e087495	-	2026-12-20T23:29	-
+cubes.mp4	e087495	-	2026-12-20T23:29	-
+cubes.png	e087495	-	2026-12-20T23:29	-
+examples.png	e087495	-	2026-12-20T23:33	-
+games.png	e087495	-	2026-12-20T23:37	3b353f63:games/cairn/media/screenshot.png games/carom/media/screenshot.png games/cascada/media/screenshot.png games/lantern/media/screenshot.png games/marble/media/screenshot.png games/monty/media/screenshot.png games/pong/media/screenshot.png games/poolhall/media/screenshot.png games/securitysweep/media/screenshot.png games/slider/media/screenshot.png games/snake/media/screenshot.png games/starry/media/screenshot.png games/tessera/media/screenshot.png
+hilbert.mp4	e087495	-	2026-12-20T23:29	-
+hilbert.png	e087495	-	2026-12-20T23:29	-
+klein-glass.mp4	e087495	-	2026-12-20T23:29	-
+klein-glass.png	e087495	-	2026-12-20T23:29	-
+klein.mp4	e087495	-	2026-12-20T23:29	-
+klein.png	e087495	-	2026-12-20T23:29	-
+knot.mp4	e087495	-	2026-12-20T23:29	-
+knot.png	e087495	-	2026-12-20T23:29	-
+load.mp4	e087495	-	2026-12-20T23:30	-
+load.png	e087495	-	2026-12-20T23:30	-
+menger.mp4	e087495	-	2026-12-20T23:29	-
+menger.png	e087495	-	2026-12-20T23:29	-
+orbit.mp4	e087495	-	2026-12-20T23:33	-
+orbit.png	e087495	-	2026-12-20T23:33	-
+ripple.mp4	e087495	-	2026-12-20T23:29	-
+ripple.png	e087495	-	2026-12-20T23:29	-
+rolling.mp4	e087495	-	2026-12-20T23:28	-
+rolling.png	e087495	-	2026-12-20T23:28	-
+rooms.png	e087495	-	2026-12-20T23:37	145ec09a:xanadu/media/screenshot.png xanadu/media/rooms/nook.png xanadu/media/rooms/cellar.png xanadu/media/rooms/baths.png xanadu/media/rooms/garden.png xanadu/media/rooms/pond.png xanadu/media/rooms/gallery.png xanadu/media/rooms/back-room.png xanadu/media/rooms/mirrors.png xanadu/media/rooms/glass.png xanadu/media/rooms/bridge.png xanadu/media/rooms/bridge-head.png xanadu/media/rooms/valhalla-hall.png xanadu/media/rooms/tesseract.png
+sierpinski.mp4	e087495	-	2026-12-20T23:29	-
+sierpinski.png	e087495	-	2026-12-20T23:29	-
+stacking.mp4	e087495	-	2026-12-20T23:28	-
+stacking.png	e087495	-	2026-12-20T23:28	-
+teapot-glass.mp4	e087495	-	2026-12-20T23:29	-
+teapot-glass.png	e087495	-	2026-12-20T23:29	-
+teapot.mp4	e087495	-	2026-12-20T23:29	-
+teapot.png	e087495	-	2026-12-20T23:29	-
+tunnel.mp4	e087495	-	2026-12-20T23:29	-
+tunnel.png	e087495	-	2026-12-20T23:29	-
+xanadu.mp4	e087495	xanadu@9e3e6da	2026-12-20T23:33	-
+xanadu.png	e087495	xanadu@9e3e6da	2026-12-20T23:33	-
