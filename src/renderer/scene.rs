@@ -614,6 +614,10 @@ pub struct Scene {
     /// Collision boxes to draw over the finished scene, refilled each frame
     /// like the rest of this. See spec 0046.
     outlines: Vec<Outline>,
+    /// What colour every mesh in this frame is traced in, if it is. Spec
+    /// 0153. `None` is off, and off costs nothing: no pass, no buffer
+    /// written, no draw.
+    wireframe: Option<Vec4>,
     /// What the caps turned away this frame, what was last said about it,
     /// and how many times anything has been said at all.
     ///
@@ -738,6 +742,9 @@ impl Scene {
         self.point_lights.clear();
         self.spot_lights.clear();
         self.outlines.clear();
+        // and the wireframe, which a game asks for each frame the way it
+        // pushes everything else
+        self.wireframe = None;
         self.mirrors.clear();
         self.glass.clear();
         self.lenses.clear();
@@ -871,6 +878,22 @@ impl Scene {
 
     pub fn outlines(&self) -> &[Outline] {
         &self.outlines
+    }
+
+    /// Traces every mesh this frame draws in one colour, over the finished
+    /// scene, per spec 0153.
+    ///
+    /// `None` turns it off. A game holds a key for this and shows the
+    /// geometry it is actually drawing, rather than the surface it wears or
+    /// the boxes it lets you walk into, which is what [`Scene::outline`]
+    /// shows.
+    pub fn wireframe(&mut self, color: Option<Vec4>) {
+        self.wireframe = color;
+    }
+
+    /// And what that colour is, or `None`.
+    pub fn wireframing(&self) -> Option<Vec4> {
+        self.wireframe
     }
 
     /// Adds a lamp for this frame, per spec 0020.
@@ -2492,6 +2515,36 @@ impl Round {
 
 #[cfg(test)]
 mod tests {
+    /// Spec 0153. A game asks for the wireframe each frame the way it pushes
+    /// everything else, so a frame that stops asking stops tracing.
+    #[test]
+    fn a_scene_is_not_wireframed_until_it_is_asked() {
+        let mut scene = super::Scene::new();
+
+        assert_eq!(
+            scene.wireframing(),
+            None,
+            "a new scene was already tracing its meshes"
+        );
+
+        let green = glam::vec4(0.2, 1.4, 0.3, 1.0);
+        scene.wireframe(Some(green));
+
+        assert_eq!(
+            scene.wireframing(),
+            Some(green),
+            "a scene asked for a wireframe and did not hold the colour"
+        );
+
+        scene.reset();
+
+        assert_eq!(
+            scene.wireframing(),
+            None,
+            "a reset scene was still tracing last frame's meshes"
+        );
+    }
+
     use super::{Placed, MAX_TRACED_LAMPS};
 
     /// A scene says what it is holding, both halves of it.

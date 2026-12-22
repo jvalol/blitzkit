@@ -52,6 +52,46 @@ impl MeshData {
         self.indices.len() / 3
     }
 
+    /// Every edge of this mesh's triangles, as pairs of indices, each one
+    /// once. Spec 0153.
+    ///
+    /// A triangle has three sides, and two triangles that share a side give
+    /// the same pair of indices, so the list is near half of three a triangle
+    /// rather than three. An edge is the same edge whichever way round its
+    /// ends arrive, so the pair is sorted before it is counted.
+    ///
+    /// **By index and not by where the vertex is.** A cube's faces do not
+    /// share vertices, because each corner carries its face's normal and its
+    /// own corner of the picture, so the twelve edges of a cube arrive here
+    /// as twenty four pairs drawing the same twelve lines. Merging them would
+    /// mean deciding that two vertices at one position are one vertex, which
+    /// is false for every mesh in this engine that has a hard edge. The
+    /// doubled line costs a vertex pass and looks identical.
+    pub fn edges(&self) -> Vec<u32> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+
+        for triangle in self.indices.as_chunks::<3>().0 {
+            for (a, b) in [
+                (triangle[0], triangle[1]),
+                (triangle[1], triangle[2]),
+                (triangle[2], triangle[0]),
+            ] {
+                // the low end first, so a side arrived at from its other
+                // triangle is the same key rather than a second one
+                let key = (a.min(b), a.max(b));
+
+                // a degenerate triangle has a side with one end, and a line
+                // from a point to itself is nothing drawn and a pair uploaded
+                if key.0 != key.1 && seen.insert(key) {
+                    out.extend_from_slice(&[key.0, key.1]);
+                }
+            }
+        }
+
+        out
+    }
+
     /// The box this mesh fits inside, so a game can build a collider from what
     /// it draws rather than typing the numbers twice. See spec 0014.
     pub fn bounds(&self) -> crate::collision::Aabb {
@@ -548,6 +588,107 @@ impl Default for Transform {
 
 #[cfg(test)]
 mod tests {
+
+    /// Spec 0153. The cube is the shape the rig is made of and the one every
+    /// wall in xanadu is, so it is the one worth counting exactly.
+    ///
+    /// Its faces do not share vertices, so its twelve lines arrive as twenty
+    /// four pairs, and each face's two triangles share a diagonal, which is
+    /// the sixth pair a face contributes. Twenty four and six is thirty,
+    /// against the thirty six sides its twelve triangles have.
+    #[test]
+    fn a_cubes_edges_are_counted_once() {
+        let cube = MeshData::cube();
+        let edges = cube.edges();
+
+        assert_eq!(
+            cube.triangle_count() * 3,
+            36,
+            "a cube stopped being twelve triangles"
+        );
+        assert_eq!(
+            edges.len() / 2,
+            30,
+            "a cube's {} sides came to {} edges, where the six face diagonals \
+             are the only ones shared",
+            cube.triangle_count() * 3,
+            edges.len() / 2
+        );
+    }
+
+    /// Spec 0153.
+    #[test]
+    fn an_edge_is_itself_reversed() {
+        let one = MeshData::new(
+            vec![Vertex::new([0.0; 3], [0.0, 1.0, 0.0], [0.0; 2]); 4],
+            // two triangles sharing the side 1 to 2, given the other way
+            // round by the second, which is what a shared side always is
+            vec![0, 1, 2, 3, 2, 1],
+        );
+
+        assert_eq!(
+            one.edges().len() / 2,
+            5,
+            "two triangles over four vertices came to {} edges rather than \
+             five, so the shared side was counted twice",
+            one.edges().len() / 2
+        );
+    }
+
+    /// Spec 0153.
+    #[test]
+    fn every_side_of_every_triangle_is_an_edge() {
+        for (name, mesh) in [
+            ("a cube", MeshData::cube()),
+            ("a sphere", MeshData::sphere(12, 8)),
+            ("a plane", MeshData::plane()),
+        ] {
+            let edges = mesh.edges();
+            let held: std::collections::HashSet<(u32, u32)> = edges
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| (pair[0], pair[1]))
+                .collect();
+
+            for end in &edges {
+                assert!(
+                    (*end as usize) < mesh.vertices.len(),
+                    "{} has an edge ending at vertex {} of {}",
+                    name,
+                    end,
+                    mesh.vertices.len()
+                );
+            }
+
+            for triangle in mesh.indices.as_chunks::<3>().0 {
+                for (a, b) in [
+                    (triangle[0], triangle[1]),
+                    (triangle[1], triangle[2]),
+                    (triangle[2], triangle[0]),
+                ] {
+                    assert!(
+                        held.contains(&(a.min(b), a.max(b))),
+                        "{} draws a triangle with a side from {} to {} that is \
+                         in no edge",
+                        name,
+                        a,
+                        b
+                    );
+                }
+            }
+        }
+    }
+
+    /// Spec 0153. The empty mesh the pool already allows, per `add_mesh`.
+    #[test]
+    fn nothing_has_no_edges() {
+        assert!(
+            MeshData::new(Vec::new(), Vec::new()).edges().is_empty(),
+            "a mesh with no triangles found an edge"
+        );
+    }
+
     use super::*;
 
     /// A sphere as a formula: u goes around, v goes from pole to pole, and u

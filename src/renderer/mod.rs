@@ -157,6 +157,12 @@ pub struct Renderer {
     /// Collision boxes drawn over the scene as lines, per spec 0046.
     outline_pipeline: wgpu::RenderPipeline,
     outline_buffer: wgpu::Buffer,
+    /// Spec 0153's pass, and the one colour it draws in. The colour is a
+    /// buffer rather than a push: it is written on the frames a game asks
+    /// for a wireframe and never on the others.
+    wireframe_pipeline: wgpu::RenderPipeline,
+    ink_buffer: wgpu::Buffer,
+    ink_bind_group: wgpu::BindGroup,
     /// Depth for the whole scene, settled before anything is shaded, so the
     /// mesh pass can read it while it tests against it. See spec 0029.
     prepass_pipeline: wgpu::RenderPipeline,
@@ -207,6 +213,16 @@ pub struct Renderer {
     pool_indices: wgpu::Buffer,
     pooled_vertices: Vec<crate::mesh::Vertex>,
     pooled_indices: Vec<u32>,
+    /// **Every mesh's edges in a pool of their own**, per spec 0153, rather
+    /// than appended to each mesh's triangles in the one above.
+    ///
+    /// Appending would be one buffer fewer and it would break the tracer.
+    /// A node's leaves name triangle numbers, and a triangle number is
+    /// worked out from where its mesh's indices start, so a block of edges
+    /// between two meshes' triangles moves every triangle after it by a
+    /// count that is not a multiple of three.
+    pool_edges: wgpu::Buffer,
+    pooled_edges: Vec<u32>,
     /// **Every mesh's hierarchy in one array too**, for the reason the
     /// triangles are: one buffer a shader can index. A leaf names a range
     /// of `pooled_tris`, and those are triangle numbers into
@@ -322,6 +338,8 @@ pub struct Renderer {
 struct Put {
     first_vertex: u32,
     first_index: u32,
+    first_edge: u32,
+    edge_count: u32,
     first_node: u32,
     node_count: u32,
     first_tri: u32,
@@ -336,6 +354,7 @@ struct Put {
 struct Pooled {
     vertices: usize,
     indices: usize,
+    edges: usize,
     nodes: usize,
     tris: usize,
 }
@@ -410,6 +429,10 @@ struct GpuMesh {
     first_vertex: u32,
     first_index: u32,
     index_count: u32,
+    /// Where its edges start in their own pool, and how many indices they
+    /// are: twice the number of lines. Spec 0153.
+    first_edge: u32,
+    edge_count: u32,
     /// And how many vertices it holds, which `update_mesh` needs to know
     /// whether a new one still fits the range.
     vertex_count: u32,
@@ -870,6 +893,7 @@ impl Renderer {
         // before it walks anything.
         let pool_vertices = create_buffer(&device, Vertex::SIZE, POOL_VERTICES);
         let pool_indices = create_buffer(&device, 4, POOL_INDICES);
+        let pool_edges = create_buffer(&device, 4, POOL_INDICES);
         let pool_nodes = create_buffer(&device, crate::bvh::Node::SIZE as u64, STORAGE);
         let pool_tris = create_buffer(&device, 4, STORAGE);
         let top_nodes = create_buffer(&device, crate::bvh::Node::SIZE as u64, STORAGE);
@@ -1536,6 +1560,29 @@ impl Renderer {
         let outline_pipeline =
             create_outline_pipeline(&device, &camera_bind_group_layout, drawn, samples);
         let outline_buffer = create_buffer(&device, 0, wgpu::BufferUsages::VERTEX);
+
+        let ink_layout = create_ink_layout(&device);
+        let ink_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Wireframe Ink"),
+            size: std::mem::size_of::<[f32; 4]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ink_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Wireframe Ink Group"),
+            layout: &ink_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ink_buffer.as_entire_binding(),
+            }],
+        });
+        let wireframe_pipeline = create_wireframe_pipeline(
+            &device,
+            &camera_bind_group_layout,
+            &ink_layout,
+            drawn,
+            samples,
+        );
         let glass_buffer = create_buffer(&device, 0, wgpu::BufferUsages::VERTEX);
 
         let mut renderer = Self {
@@ -1580,6 +1627,9 @@ impl Renderer {
             cutout_prepass_pipeline,
             outline_pipeline,
             outline_buffer,
+            wireframe_pipeline,
+            ink_buffer,
+            ink_bind_group,
             prepass_pipeline,
             holed: Vec::new(),
             staged_back: 0,
@@ -1608,8 +1658,10 @@ impl Renderer {
             meshes: Vec::new(),
             pool_vertices,
             pool_indices,
+            pool_edges,
             pooled_vertices: Vec::new(),
             pooled_indices: Vec::new(),
+            pooled_edges: Vec::new(),
             pool_nodes,
             pool_tris,
             pooled_nodes: Vec::new(),
@@ -2250,6 +2302,8 @@ impl Renderer {
             first_vertex: put.first_vertex,
             first_index: put.first_index,
             index_count: data.indices.len() as u32,
+            first_edge: put.first_edge,
+            edge_count: put.edge_count,
             vertex_count: data.vertices.len() as u32,
             first_node: put.first_node,
             node_count: put.node_count,
@@ -2443,11 +2497,18 @@ impl Renderer {
             return;
         };
 
+        // **The edges are counted before the fit is decided**, because a
+        // mesh with no more triangles than before can still have more
+        // edges: a sheet folded into a box has the same count and shares
+        // fewer sides. Spec 0153.
         let fits = data.indices.len() as u32 <= mesh.index_count
-            && data.vertices.len() as u32 <= mesh.vertex_count;
+            && data.vertices.len() as u32 <= mesh.vertex_count
+            && data.edges().len() as u32 <= mesh.edge_count;
         let put = Put {
             first_vertex: mesh.first_vertex,
             first_index: mesh.first_index,
+            first_edge: mesh.first_edge,
+            edge_count: mesh.edge_count,
             first_node: mesh.first_node,
             node_count: mesh.node_count,
             first_tri: mesh.first_tri,
@@ -2474,6 +2535,8 @@ impl Renderer {
 
         mesh.first_vertex = put.first_vertex;
         mesh.first_index = put.first_index;
+        mesh.first_edge = put.first_edge;
+        mesh.edge_count = put.edge_count;
         mesh.first_node = put.first_node;
         mesh.node_count = put.node_count;
         mesh.first_tri = put.first_tri;
@@ -2489,13 +2552,21 @@ impl Renderer {
         let put = Put {
             first_vertex: self.pooled_vertices.len() as u32,
             first_index: self.pooled_indices.len() as u32,
+            first_edge: self.pooled_edges.len() as u32,
             first_node: self.pooled_nodes.len() as u32,
             first_tri: self.pooled_tris.len() as u32,
             node_count: 0,
+            edge_count: 0,
         };
 
         self.pooled_vertices.extend_from_slice(&data.vertices);
         self.pooled_indices.extend_from_slice(&data.indices);
+
+        // and its edges, per spec 0153, which are a second reading of the
+        // same triangles and so are built here beside them
+        let edges = data.edges();
+        let edge_count = edges.len() as u32;
+        self.pooled_edges.extend_from_slice(&edges);
 
         // **The tree is built once here because a mesh does not move.**
         // What moves is the instance, and that is the top level's business.
@@ -2518,12 +2589,14 @@ impl Renderer {
         self.upload_pool(Pooled {
             vertices: put.first_vertex as usize * std::mem::size_of::<crate::mesh::Vertex>(),
             indices: put.first_index as usize * std::mem::size_of::<u32>(),
+            edges: put.first_edge as usize * std::mem::size_of::<u32>(),
             nodes: put.first_node as usize * std::mem::size_of::<crate::bvh::Node>(),
             tris: put.first_tri as usize * std::mem::size_of::<u32>(),
         });
 
         Put {
             node_count: count,
+            edge_count,
             ..put
         }
     }
@@ -2543,6 +2616,14 @@ impl Renderer {
         self.pooled_vertices[v..v + data.vertices.len()].copy_from_slice(&data.vertices);
         self.pooled_indices[i..i + data.indices.len()].copy_from_slice(&data.indices);
 
+        // **The edges are written here and asked to fit by `update_mesh`**,
+        // per spec 0153, so a mesh rebuilt every frame traces what it is
+        // now rather than what it was when it was made.
+        let edges = data.edges();
+        let e = put.first_edge as usize;
+
+        self.pooled_edges[e..e + edges.len()].copy_from_slice(&edges);
+
         // **The nodes are asked whether they fit and the triangle order is
         // not**, because the order is one number a triangle and `fits` has
         // already said this mesh has no more triangles than its range was
@@ -2560,6 +2641,7 @@ impl Renderer {
 
             Put {
                 node_count: put.node_count,
+                edge_count: edges.len() as u32,
                 ..put
             }
         } else {
@@ -2611,6 +2693,7 @@ impl Renderer {
             self.upload_pool(Pooled {
                 vertices: v * std::mem::size_of::<crate::mesh::Vertex>(),
                 indices: i * std::mem::size_of::<u32>(),
+                edges: put.first_edge as usize * std::mem::size_of::<u32>(),
                 nodes: out.first_node as usize * std::mem::size_of::<crate::bvh::Node>(),
                 tris: out.first_tri as usize * std::mem::size_of::<u32>(),
             });
@@ -2630,6 +2713,13 @@ impl Renderer {
                 &self.pooled_indices,
                 i,
                 data.indices.len(),
+            );
+            write_range(
+                queue,
+                &self.pool_edges,
+                &self.pooled_edges,
+                put.first_edge as usize,
+                out.edge_count as usize,
             );
             write_range(
                 queue,
@@ -2732,6 +2822,21 @@ impl Renderer {
                 label: "Mesh Pool Indices",
                 usage: POOL_INDICES,
                 from: from.indices,
+            },
+            &mut pooling,
+        );
+
+        let edges: &[u8] = bytemuck::cast_slice(&self.pooled_edges);
+
+        moved |= refill(
+            &self.device,
+            &self.queue,
+            &mut self.pool_edges,
+            edges,
+            Refill {
+                label: "Mesh Pool Edges",
+                usage: POOL_INDICES,
+                from: from.edges,
             },
             &mut pooling,
         );
@@ -3649,6 +3754,14 @@ impl Renderer {
         let drawn = self.upload_instances(scene, &frame);
         let outlines = self.upload_outlines(scene);
 
+        // and spec 0153's one colour, on the frames that ask for it. A
+        // wireframe is held for a few seconds at a time, so this writes
+        // sixteen bytes on those frames and nothing on the rest.
+        if let Some(ink) = scene.wireframing() {
+            self.queue
+                .write_buffer(&self.ink_buffer, 0, bytemuck::cast_slice(&ink.to_array()));
+        }
+
         // what the light can see, first of all. Skipped when nothing is drawn in
         // 3D: the instance buffer is empty then, and slicing an empty buffer is
         // a panic in wgpu.
@@ -4141,6 +4254,50 @@ impl Renderer {
                                 *first..(*first + *count),
                             );
                         }
+                    }
+                }
+            }
+
+            // and every mesh traced over it, per spec 0153, before the
+            // colliders: a collider is being compared against the geometry,
+            // so it goes over the geometry's own lines as well.
+            //
+            // The same batches the mesh pass just walked, in whatever order
+            // they come: lines over lines need no sorting, and the layers
+            // and the two sides are about blending a surface, which this
+            // does not do.
+            if let (true, Some(_)) = (drawn.anything, scene.wireframing()) {
+                mesh_pass.set_pipeline(&self.wireframe_pipeline);
+                mesh_pass.set_bind_group(1, &self.ink_bind_group, &[]);
+                mesh_pass.set_vertex_buffer(0, self.pool_vertices.slice(..));
+                mesh_pass.set_index_buffer(self.pool_edges.slice(..), wgpu::IndexFormat::Uint32);
+
+                let picture = drawn.picture();
+
+                for batches in [&picture.opaque, &picture.translucent] {
+                    for batch in batches.iter() {
+                        let mesh = &self.meshes[batch.mesh.0];
+
+                        // a mesh with no edges is the empty one `add_mesh`
+                        // allows, and a run of no instances draws nothing
+                        if mesh.edge_count == 0 {
+                            continue;
+                        }
+
+                        as_it_stands(
+                            &mut mesh_pass,
+                            batch,
+                            &self.camera_bind_group,
+                            self.standing_stride,
+                            &self.instance_buffer,
+                            &self.kept_buffer,
+                        );
+                        counted.draws += 1;
+                        mesh_pass.draw_indexed(
+                            mesh.first_edge..(mesh.first_edge + mesh.edge_count),
+                            mesh.first_vertex as i32,
+                            batch.first..(batch.first + batch.count),
+                        );
                     }
                 }
             }
@@ -11211,4 +11368,76 @@ mod asked {
             b
         );
     }
+}
+
+/// The wireframe pass, per spec 0153.
+///
+/// The mesh pass's two vertex buffers and its camera group, with the edge
+/// pool as the index buffer and one colour for the whole frame at group one.
+fn create_wireframe_pipeline(
+    device: &wgpu::Device,
+    camera_bind_group_layout: &wgpu::BindGroupLayout,
+    ink_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let shader =
+        device.create_shader_module(wgpu::include_wgsl!("../../res/shaders/wireframe.wgsl"));
+
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Wireframe Pipeline Layout"),
+        bind_group_layouts: &[Some(camera_bind_group_layout), Some(ink_layout)],
+        immediate_size: 0,
+    });
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Wireframe Pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(crate::mesh::Vertex::DESC), Some(Instance::DESC)],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        // lines, and no culling: a line has no side to be the back of
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            ..Default::default()
+        },
+        depth_stencil: Some(depth::outline_state()),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// What the wireframe's colour is bound as: one `vec4`, written when the
+/// colour changes rather than every frame.
+fn create_ink_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Wireframe Ink Layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
 }
