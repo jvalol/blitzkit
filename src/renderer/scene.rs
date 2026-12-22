@@ -662,6 +662,8 @@ struct Turned {
     kept: usize,
     /// Mirrors past the cap, per spec 0091.
     mirrors: usize,
+    /// Levels of one mirror's chain past the cap, per spec 0154.
+    bounces: usize,
 }
 
 impl Turned {
@@ -677,6 +679,7 @@ impl Turned {
             || self.outlines > worst.outlines
             || self.kept > worst.kept
             || self.mirrors > worst.mirrors
+            || self.bounces > worst.bounces
     }
 
     /// The worse of the two, cap by cap.
@@ -688,6 +691,7 @@ impl Turned {
             outlines: self.outlines.max(other.outlines),
             kept: self.kept.max(other.kept),
             mirrors: self.mirrors.max(other.mirrors),
+            bounces: self.bounces.max(other.bounces),
         }
     }
 }
@@ -796,6 +800,7 @@ impl Scene {
             outlines,
             kept,
             mirrors,
+            bounces,
         } = self.turned;
 
         self.spoke += 1;
@@ -818,6 +823,15 @@ impl Scene {
                  maths; see spec 0091",
                 mirrors,
                 MAX_MIRRORS
+            );
+        }
+
+        if bounces > 0 {
+            log::warn!(
+                "a scene hung a mirror {} pictures deeper than the {} a chain may hold. Each \
+                 level is a pass over the whole scene; see spec 0154",
+                bounces,
+                MAX_BOUNCES
             );
         }
 
@@ -1638,20 +1652,26 @@ impl Scene {
     /// Two is what a hall of mirrors needs to read as one. A third is
     /// turned away and counted, the way a lamp over the cap is.
     ///
+    /// **`chain` is what it wears, nearest first.** Spec 0154: the first is
+    /// the picture on the screen and each one after it is what the glass
+    /// wears inside the picture before it, so the length of the chain is
+    /// how far the recession goes. Two is what spec 0091 did. An empty
+    /// chain hangs no mirror, and one past [`MAX_BOUNCES`] is cut to it and
+    /// the rest counted.
+    ///
     /// [`push_light`]: Scene::push_light
     /// [`Camera::behind`]: crate::camera::Camera::behind
-    pub fn mirror(&mut self, target: TextureId, inside: TextureId, on_plane: Vec3, normal: Vec3) {
+    pub fn mirror(&mut self, chain: &[TextureId], on_plane: Vec3, normal: Vec3) {
+        if chain.is_empty() {
+            return;
+        }
         if self.mirrors.len() >= MAX_MIRRORS {
             self.turned.mirrors += 1;
             return;
         }
 
-        self.mirrors.push(Mirror {
-            target,
-            on_plane,
-            normal,
-            inside,
-        });
+        self.turned.bounces += chain.len().saturating_sub(MAX_BOUNCES);
+        self.mirrors.push(Mirror::hung(chain, on_plane, normal));
     }
 
     pub fn mirrors(&self) -> &[Mirror] {
@@ -2131,24 +2151,70 @@ impl Scene {
 /// wants.
 pub const MAX_MIRRORS: usize = 2;
 
-/// A mirror a game has hung. Spec 0091.
+/// How deep a mirror's chain of pictures may go. Spec 0154.
+///
+/// Each level of each mirror is a pass over the whole scene, so two mirrors
+/// at this depth is sixteen passes and a screen. Not a measurement: it is
+/// the point past which the next copy of a room is under a pixel across in
+/// anything this engine has drawn.
+pub const MAX_BOUNCES: usize = 8;
+
+/// A mirror a game has hung. Spec 0091, deepened by spec 0154.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mirror {
-    /// What it wears, from `Renderer::add_target`.
-    pub target: TextureId,
     /// Any point on the glass.
     pub on_plane: Vec3,
     /// Which way the glass faces. Its length does not matter.
     pub normal: Vec3,
-    /// What it wears when it is seen inside another mirror. Spec 0094.
+    /// The pictures it wears, nearest first. Read it with [`Mirror::chain`].
     ///
-    /// **Two textures because a target is right for one camera.** Spec
-    /// 0092's glass samples by screen position, so the picture in it belongs
-    /// to the pass it was drawn from. On the screen this mirror wants the
-    /// eye reflected in it; inside the mirror facing it, the same panes want
-    /// that mirror's own camera reflected in it. Different cameras, so
-    /// different pictures, and one texture can hold one of them.
-    pub inside: TextureId,
+    /// **A chain because a target is right for one camera.** Spec 0094:
+    /// spec 0092's glass samples by screen position, so the picture in it
+    /// belongs to the pass it was drawn from. On the screen this mirror
+    /// wants the eye reflected in it; inside the mirror facing it, the same
+    /// panes want that mirror's own camera reflected in it; inside *that*,
+    /// another. Different cameras, so different pictures, and one texture
+    /// can hold one of them.
+    ///
+    /// It was two fields until 2026-12-22, which made the second bounce the
+    /// last one: the recession ended on whatever was behind each wall, so a
+    /// symmetric corridor came out brown down one side and grey down the
+    /// other. Spec 0154.
+    pictures: [TextureId; MAX_BOUNCES],
+    deep: usize,
+}
+
+impl Mirror {
+    /// One hung directly, which is what [`Scene::mirror`] does after its
+    /// caps. `chain` must not be empty and is cut at [`MAX_BOUNCES`].
+    pub(crate) fn hung(chain: &[TextureId], on_plane: Vec3, normal: Vec3) -> Self {
+        let deep = chain.len().clamp(1, MAX_BOUNCES);
+        let mut pictures = [chain[0]; MAX_BOUNCES];
+
+        pictures[..deep].copy_from_slice(&chain[..deep]);
+
+        Self {
+            on_plane,
+            normal,
+            pictures,
+            deep,
+        }
+    }
+
+    /// Its pictures, nearest first. Never empty.
+    pub fn chain(&self) -> &[TextureId] {
+        &self.pictures[..self.deep]
+    }
+
+    /// The one the glass wears on the screen.
+    pub fn target(&self) -> TextureId {
+        self.pictures[0]
+    }
+
+    /// Which level of this mirror that picture is, if it is one of them.
+    pub fn level_of(&self, picture: TextureId) -> Option<usize> {
+        self.chain().iter().position(|held| *held == picture)
+    }
 }
 
 /// A surface that bends what is behind it, traced against the boxes the
@@ -4748,10 +4814,10 @@ mod tests {
         let mut scene = Scene::new();
         let glass = glam::Vec3::new(2.0, 1.5, 0.0);
 
-        scene.mirror(TextureId(7), TextureId(8), glass, glam::Vec3::NEG_X);
+        scene.mirror(&[TextureId(7), TextureId(8)], glass, glam::Vec3::NEG_X);
 
         assert_eq!(scene.mirrors().len(), 1);
-        assert_eq!(scene.mirrors()[0].target, TextureId(7));
+        assert_eq!(scene.mirrors()[0].target(), TextureId(7));
         assert_eq!(scene.mirrors()[0].on_plane, glass);
 
         scene.reset();
@@ -4773,8 +4839,7 @@ mod tests {
             let at = glam::Vec3::X * which as f32;
 
             scene.mirror(
-                TextureId(which),
-                TextureId(which + 10),
+                &[TextureId(which), TextureId(which + 10)],
                 at,
                 glam::Vec3::NEG_X,
             );
@@ -4783,8 +4848,42 @@ mod tests {
         assert_eq!(scene.mirrors().len(), MAX_MIRRORS);
         assert_eq!(scene.turned.mirrors, 3, "the ones refused are not counted");
         // and it is the first two that stayed, not the last
-        assert_eq!(scene.mirrors()[0].target, TextureId(0));
-        assert_eq!(scene.mirrors()[1].target, TextureId(1));
+        assert_eq!(scene.mirrors()[0].target(), TextureId(0));
+        assert_eq!(scene.mirrors()[1].target(), TextureId(1));
+    }
+
+    /// Spec 0154. A chain longer than the cap is cut to it, and the levels
+    /// refused are counted the way a mirror over its own cap is.
+    ///
+    /// **Cut rather than refused.** A mirror that will not hang because its
+    /// chain is one too long is a wall that goes blank, which is a worse
+    /// answer to a frame budget than a recession that stops one copy early.
+    #[test]
+    fn a_chain_past_the_cap_is_cut_and_counted() {
+        let mut scene = Scene::new();
+        let chain: Vec<TextureId> = (0..MAX_BOUNCES + 3).map(TextureId).collect();
+
+        scene.mirror(&chain, glam::Vec3::ZERO, glam::Vec3::NEG_X);
+
+        assert_eq!(scene.mirrors().len(), 1, "it is hung, not turned away");
+        assert_eq!(scene.mirrors()[0].chain().len(), MAX_BOUNCES);
+        assert_eq!(
+            scene.mirrors()[0].target(),
+            TextureId(0),
+            "from the near end"
+        );
+        assert_eq!(scene.turned.bounces, 3);
+    }
+
+    /// Spec 0154. No chain is no mirror, rather than one wearing nothing.
+    #[test]
+    fn a_mirror_with_no_pictures_is_not_hung() {
+        let mut scene = Scene::new();
+
+        scene.mirror(&[], glam::Vec3::ZERO, glam::Vec3::NEG_X);
+
+        assert!(scene.mirrors().is_empty());
+        assert_eq!(scene.turned.bounces, 0, "and nothing is reported as cut");
     }
 
     /// Spec 0091. What the bracket holds goes in a reflection and not on

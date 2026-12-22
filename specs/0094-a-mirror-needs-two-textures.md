@@ -98,3 +98,17 @@ keeps.
 - Each mirror is drawn once for the screen and once for the other, in that order, from two different cameras. — `renderer::tests::each_mirror_is_drawn_once_for_the_screen_and_once_for_the_other`
 - Edge on, every picture is still filled, and no angle decides anything. — `renderer::tests::mirrors_edge_on_to_the_eye_are_all_still_filled`
 - One mirror is drawn once, from the eye, as it always was. — `renderer::tests::a_single_mirror_is_drawn_from_the_eye_as_it_always_was`
+
+## 2026-12-22: two became a chain
+
+Spec 0154. Everything above holds, and the number stopped being two. A
+mirror wears a list of pictures, the first for the screen and each one after
+it for the picture before it, and `Mirror::inside` is now `chain()[1]`.
+
+What forced it was the ending described above: the deepest pass carries no
+glass, so at two the recession stopped on whatever stood behind each wall.
+In xanadu's corridor that is panelling one side and brick the other, and
+Jake read the pair as disagreeing, which they were: *the reflections
+opposite each other don't match*. Two bounces was never enough for the room
+to close on itself.
+

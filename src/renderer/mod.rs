@@ -5733,15 +5733,26 @@ impl Renderer {
 /// so the picture a pane shows depends on which pass is looking at it. A
 /// pane that is not a mirror's wears what the game gave it either way.
 fn pane_wears(scene: &Scene, pane: TextureId, filling: Option<TextureId>) -> TextureId {
-    if filling.is_none() {
+    let Some(filling) = filling else {
         return pane;
-    }
+    };
+
+    // which level of the recession this pass is filling. Every mirror's
+    // chain is the same depth in practice, but the level is read off the
+    // one actually being filled rather than assumed.
+    let Some(level) = scene
+        .mirrors()
+        .iter()
+        .find_map(|mirror| mirror.level_of(filling))
+    else {
+        return pane;
+    };
 
     scene
         .mirrors()
         .iter()
-        .find(|mirror| mirror.target == pane)
-        .map(|mirror| mirror.inside)
+        .find(|mirror| mirror.target() == pane)
+        .and_then(|mirror| mirror.chain().get(level + 1).copied())
         .unwrap_or(pane)
 }
 
@@ -5794,7 +5805,12 @@ fn scissor_of(
 /// rather than a window onto nothing, and at two bounces deep nobody is
 /// counting mirrors.
 fn is_the_deepest(scene: &Scene, filling: Option<TextureId>) -> bool {
-    filling.is_some_and(|id| scene.mirrors().iter().any(|mirror| mirror.inside == id))
+    filling.is_some_and(|id| {
+        scene
+            .mirrors()
+            .iter()
+            .any(|mirror| mirror.chain().last() == Some(&id))
+    })
 }
 
 fn in_what_order(camera: &Camera, mirrors: &[Mirror]) -> Vec<(TextureId, Camera)> {
@@ -5804,28 +5820,61 @@ fn in_what_order(camera: &Camera, mirrors: &[Mirror]) -> Vec<(TextureId, Camera)
             .clipped_at(mirror.on_plane, mirror.normal)
     };
 
-    // what each mirror holds for the screen: your own reflection in it
-    let eyes: Vec<Camera> = mirrors.iter().map(|m| seen_from(camera, m)).collect();
-    let mut out = Vec::with_capacity(mirrors.len() * 2);
-
-    // **The inside pictures first, because the screen's ones sample them.**
-    // A mirror seen inside another is a picture of the room from that other
-    // mirror's camera reflected in this one, which is the second bounce. Two
-    // passes a mirror rather than one, and spec 0091's cap counts mirrors
-    // rather than passes for exactly this reason.
+    // **One camera per level per mirror**, worked down the chain. Level 0
+    // is your own reflection in it. Level n is the room seen from whatever
+    // fills level n-1 of the mirror facing this one, reflected again, which
+    // is what a pane at that depth is actually showing.
     //
-    // Another mirror and not a particular one: spec 0091 carries two, so
-    // there is only ever the other. A third would want saying which.
-    for (n, mirror) in mirrors.iter().enumerate() {
-        let Some(through) = eyes.iter().enumerate().find(|(k, _)| *k != n) else {
-            continue;
-        };
+    // "The mirror facing this one" and not a particular one: spec 0091
+    // carries two, so there is only ever the other. A third would want
+    // saying which, which is spec 0154's own out of scope.
+    // **A lone mirror has one picture however long its chain is.** Nothing
+    // faces it, so there is no second bounce to fill and the old code's
+    // `continue` said so. A game may still hand one a chain; the levels
+    // past the first would be drawn from a camera reflected in the mirror
+    // they are the picture of, which is the glass looking at itself.
+    let deepest = match mirrors.len() {
+        0 => 0,
+        1 => 1,
+        _ => mirrors.iter().map(|m| m.chain().len()).max().unwrap_or(0),
+    };
+    let mut eyes: Vec<Vec<Camera>> = Vec::with_capacity(deepest);
 
-        out.push((mirror.inside, seen_from(through.1, mirror)));
+    for level in 0..deepest {
+        let mut row = Vec::with_capacity(mirrors.len());
+
+        for (n, mirror) in mirrors.iter().enumerate() {
+            row.push(match level {
+                0 => seen_from(camera, mirror),
+                _ => {
+                    let above = &eyes[level - 1];
+                    let through = above
+                        .iter()
+                        .enumerate()
+                        .find(|(k, _)| *k != n)
+                        .map(|(_, eye)| eye)
+                        .unwrap_or(&above[n]);
+
+                    seen_from(through, mirror)
+                }
+            });
+        }
+
+        eyes.push(row);
     }
 
-    for (mirror, eye) in mirrors.iter().zip(eyes) {
-        out.push((mirror.target, eye));
+    // **The deepest first, because every level samples the one below it.**
+    // Spec 0095's order, now a chain rather than a pair: filled the other
+    // way round, each picture would hold last frame's copy of the one
+    // inside it and the recession would lag by a frame per level.
+    let mut out = Vec::with_capacity(mirrors.len() * deepest);
+
+    for level in (0..deepest).rev() {
+        for (n, mirror) in mirrors.iter().enumerate() {
+            if let Some(picture) = mirror.chain().get(level) {
+                out.push((*picture, eyes[level][n]));
+            }
+        }
     }
 
     out
@@ -8470,18 +8519,16 @@ mod tests {
         eye.position = glam::Vec3::ZERO;
         eye.look_at(-glam::Vec3::Z);
 
-        let ahead = Mirror {
-            target: TextureId(1),
-            inside: TextureId(11),
-            on_plane: glam::vec3(0.0, 0.0, -4.0),
-            normal: glam::Vec3::Z,
-        };
-        let behind_you = Mirror {
-            target: TextureId(2),
-            inside: TextureId(12),
-            on_plane: glam::vec3(0.0, 0.0, 4.0),
-            normal: -glam::Vec3::Z,
-        };
+        let ahead = Mirror::hung(
+            &[TextureId(1), TextureId(11)],
+            glam::vec3(0.0, 0.0, -4.0),
+            glam::Vec3::Z,
+        );
+        let behind_you = Mirror::hung(
+            &[TextureId(2), TextureId(12)],
+            glam::vec3(0.0, 0.0, 4.0),
+            -glam::Vec3::Z,
+        );
         let both = [ahead, behind_you];
 
         let order = in_what_order(&eye, &both);
@@ -8492,16 +8539,16 @@ mod tests {
         assert_eq!(
             order.iter().map(|(target, _)| *target).collect::<Vec<_>>(),
             vec![
-                ahead.inside,
-                behind_you.inside,
-                ahead.target,
-                behind_you.target
+                ahead.chain()[1],
+                behind_you.chain()[1],
+                ahead.target(),
+                behind_you.target()
             ],
         );
 
         let of = |target: TextureId| {
             both.iter()
-                .find(|m| m.target == target || m.inside == target)
+                .find(|m| m.level_of(target).is_some())
                 .copied()
                 .unwrap()
         };
@@ -8527,12 +8574,12 @@ mod tests {
         // 0094: one texture cannot be both.
         let screen = order
             .iter()
-            .find(|(target, _)| *target == ahead.target)
+            .find(|(target, _)| *target == ahead.target())
             .unwrap()
             .1;
         let inside = order
             .iter()
-            .find(|(target, _)| *target == ahead.inside)
+            .find(|(target, _)| *target == ahead.chain()[1])
             .unwrap()
             .1;
 
@@ -8556,12 +8603,11 @@ mod tests {
         eye.position = glam::Vec3::ZERO;
         eye.look_at(-glam::Vec3::Z);
 
-        let one = Mirror {
-            target: TextureId(1),
-            inside: TextureId(11),
-            on_plane: glam::vec3(0.0, 0.0, -4.0),
-            normal: glam::Vec3::Z,
-        };
+        let one = Mirror::hung(
+            &[TextureId(1), TextureId(11)],
+            glam::vec3(0.0, 0.0, -4.0),
+            glam::Vec3::Z,
+        );
         let order = in_what_order(&eye, &[one]);
         let plainly = eye
             .behind(one.on_plane, one.normal)
@@ -8586,21 +8632,191 @@ mod tests {
         eye.look_at(glam::Vec3::X);
 
         let walls = [
-            Mirror {
-                target: TextureId(1),
-                inside: TextureId(11),
-                on_plane: glam::vec3(0.0, 0.0, -4.0),
-                normal: glam::Vec3::Z,
-            },
-            Mirror {
-                target: TextureId(2),
-                inside: TextureId(12),
-                on_plane: glam::vec3(0.0, 0.0, 4.0),
-                normal: -glam::Vec3::Z,
-            },
+            Mirror::hung(
+                &[TextureId(1), TextureId(11)],
+                glam::vec3(0.0, 0.0, -4.0),
+                glam::Vec3::Z,
+            ),
+            Mirror::hung(
+                &[TextureId(2), TextureId(12)],
+                glam::vec3(0.0, 0.0, 4.0),
+                -glam::Vec3::Z,
+            ),
         ];
 
         assert_eq!(in_what_order(&eye, &walls).len(), walls.len() * 2);
+    }
+
+    /// Two mirrors and a chain, for spec 0154's tests.
+    ///
+    /// Facing each other four metres either side of the origin, so the
+    /// arithmetic of each bounce is a round number: reflected in the one
+    /// ahead the eye goes to -8, and every level after that is eight
+    /// further on the same side.
+    fn facing(deep: usize) -> [Mirror; 2] {
+        let chain =
+            |first: usize| -> Vec<TextureId> { (0..deep).map(|n| TextureId(first + n)).collect() };
+
+        [
+            Mirror::hung(&chain(1), glam::vec3(0.0, 0.0, -4.0), glam::Vec3::Z),
+            Mirror::hung(&chain(21), glam::vec3(0.0, 0.0, 4.0), -glam::Vec3::Z),
+        ]
+    }
+
+    fn at_the_origin() -> Camera {
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        eye
+    }
+
+    /// Spec 0154. A chain of two is what spec 0091 always did.
+    ///
+    /// The generalisation is only worth having if it leaves the case it
+    /// replaced alone, and this is that case written out: four passes, both
+    /// second bounces before either first one.
+    #[test]
+    fn two_mirrors_two_deep_order_as_they_always_did() {
+        let order = in_what_order(&at_the_origin(), &facing(2));
+        let ids: Vec<TextureId> = order.iter().map(|(id, _)| *id).collect();
+
+        assert_eq!(
+            ids,
+            vec![TextureId(2), TextureId(22), TextureId(1), TextureId(21)],
+            "the inside pictures first, then the screen's"
+        );
+    }
+
+    /// Spec 0154. Four deep is eight passes, and the bottom is filled first.
+    #[test]
+    fn a_longer_chain_is_filled_from_the_bottom() {
+        let order = in_what_order(&at_the_origin(), &facing(4));
+        let ids: Vec<TextureId> = order.iter().map(|(id, _)| *id).collect();
+
+        assert_eq!(
+            ids,
+            vec![
+                TextureId(4),
+                TextureId(24),
+                TextureId(3),
+                TextureId(23),
+                TextureId(2),
+                TextureId(22),
+                TextureId(1),
+                TextureId(21),
+            ],
+            "deepest level first, both mirrors at each level"
+        );
+    }
+
+    /// Spec 0154. Each level stands where the level above it in the other
+    /// mirror stands, reflected again.
+    ///
+    /// **This is the whole of the recursion.** Written out for the pair
+    /// facing each other across the origin: your reflection in the near
+    /// wall is four metres behind it, the far wall's copy of that is eight
+    /// further, and so on. If a level were drawn from the wrong camera the
+    /// picture inside the picture would be of somewhere else, which is
+    /// exactly what the two-deep version looked like at its own bottom.
+    #[test]
+    fn each_level_looks_through_the_one_before_it() {
+        let order = in_what_order(&at_the_origin(), &facing(4));
+        let of = |id: usize| {
+            order
+                .iter()
+                .find(|(target, _)| *target == TextureId(id))
+                .map(|(_, eye)| eye.position.z)
+                .unwrap()
+        };
+
+        assert!((of(1) - -8.0).abs() < 0.001, "your own reflection in it");
+        assert!((of(2) - -16.0).abs() < 0.001);
+        assert!((of(3) - -24.0).abs() < 0.001);
+        assert!((of(4) - -32.0).abs() < 0.001);
+
+        assert!((of(21) - 8.0).abs() < 0.001, "and the same the other way");
+        assert!((of(22) - 16.0).abs() < 0.001);
+        assert!((of(23) - 24.0).abs() < 0.001);
+        assert!((of(24) - 32.0).abs() < 0.001);
+    }
+
+    /// Spec 0154. A pane drawn into level n shows level n+1.
+    ///
+    /// **This is what makes the recession go.** Before, a pane inside any
+    /// target wore the one fixed `inside` picture, so there was one step
+    /// down and no more.
+    #[test]
+    fn a_pane_inside_a_mirror_wears_the_next_level_down() {
+        let mut scene = Scene::new();
+
+        for mirror in facing(4) {
+            scene.mirror(mirror.chain(), mirror.on_plane, mirror.normal);
+        }
+
+        // on the screen, a pane wears what the game hung on it
+        assert_eq!(
+            pane_wears(&scene, TextureId(1), None),
+            TextureId(1),
+            "nothing is swapped outside a target pass"
+        );
+
+        // and inside each level, the one below it
+        assert_eq!(
+            pane_wears(&scene, TextureId(1), Some(TextureId(1))),
+            TextureId(2)
+        );
+        assert_eq!(
+            pane_wears(&scene, TextureId(1), Some(TextureId(22))),
+            TextureId(3)
+        );
+        assert_eq!(
+            pane_wears(&scene, TextureId(21), Some(TextureId(3))),
+            TextureId(24)
+        );
+    }
+
+    /// Spec 0154, keeping spec 0091's ending: the last level holds no glass.
+    #[test]
+    fn the_deepest_pass_has_no_glass_in_it() {
+        let mut scene = Scene::new();
+
+        for mirror in facing(4) {
+            scene.mirror(mirror.chain(), mirror.on_plane, mirror.normal);
+        }
+
+        assert!(!is_the_deepest(&scene, None));
+        assert!(!is_the_deepest(&scene, Some(TextureId(1))));
+        assert!(!is_the_deepest(&scene, Some(TextureId(3))));
+        assert!(
+            is_the_deepest(&scene, Some(TextureId(4))),
+            "the bottom of one chain"
+        );
+        assert!(
+            is_the_deepest(&scene, Some(TextureId(24))),
+            "and of the other"
+        );
+    }
+
+    /// Spec 0154. One picture apiece is a mirror with nothing in it but the
+    /// room, which is a hall of mirrors that has been switched off rather
+    /// than a panic or a black pane.
+    #[test]
+    fn a_chain_of_one_is_a_mirror_that_shows_no_mirror() {
+        let walls = facing(1);
+        let order = in_what_order(&at_the_origin(), &walls);
+
+        assert_eq!(order.len(), 2, "one pass each");
+
+        let mut scene = Scene::new();
+
+        for mirror in walls {
+            scene.mirror(mirror.chain(), mirror.on_plane, mirror.normal);
+        }
+
+        assert!(
+            is_the_deepest(&scene, Some(TextureId(1))),
+            "its only picture is also its deepest, so it carries no glass"
+        );
     }
 
     /// Spec 0086. The rule the engine owns, which is pure arithmetic and
@@ -10232,7 +10448,7 @@ mod asked {
             glam::vec4(1.0, 1.0, 1.0, 1.0),
             64.0,
         );
-        scene.mirror(target, TextureId(target.0 + 1), glass_at, facing);
+        scene.mirror(&[target, TextureId(target.0 + 1)], glass_at, facing);
         scene.glass(
             quad,
             target,
@@ -11318,7 +11534,7 @@ mod asked {
             (near, 4.0f32, -glam::Vec3::Z),
         ] {
             let at = glam::Vec3::new(0.0, 0.0, z);
-            scene.mirror(target, TextureId(target.0 + 1), at, facing);
+            scene.mirror(&[target, TextureId(target.0 + 1)], at, facing);
             scene.glass(
                 quad,
                 target,

@@ -48,6 +48,10 @@ what a hall of mirrors needs to read as one, a third is a frame nobody wants,
 and the count is reported through `Turned` the way the lamps' cap already is,
 so going over says so once rather than every frame.
 
+*Amended 2026-12-22.* The cap on mirrors is still two. The pictures each one
+wears are no longer two: `Scene::mirror` takes a chain, capped at
+`MAX_BOUNCES`, and spec 0154 says why.
+
 **`Scene::only_in_reflections()` and `Scene::and_everywhere()`** bracket
 pushes that belong in a target frame and not on the screen. `draw_into`
 already calls `upload_instances` per pass, so the two sets are two uploads
