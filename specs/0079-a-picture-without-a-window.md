@@ -57,8 +57,28 @@ than a comparison had no way to ask for one.
 **It is 1200 by 948**, which is what the site wants and the shape the window
 had when the thirteen that exist were photographed.
 
+**And it makes no sound.** A run with no window has nobody watching it, and
+it had the default audio device open the whole time: every sound the world
+made over those seconds came out of the machine's speakers. A game's picture
+tests are dozens of these, so a suite run in the background rang in whatever
+room the machine was standing in. Jake, 2026-12-22, hearing it from across
+the house: *there are occasional bell sounding sounds, they happen even when
+i'm away from my machine.*
+
+Nothing on the far side of an offscreen run wanted the device. A picture is
+a still and a film carries no audio, so this is cost and noise and no
+benefit either way.
+
+`SoundSystem::silent()` holds no output, which is the state a machine with
+no sound card is already in: every one of the four places that reach for the
+device handles it, and the engine's own rule is that a missing device
+disables a feature rather than panicking. So this is not a second way of
+being quiet, it is the first one asked for on purpose.
+
 ## Acceptance criteria
 
+- A run with no window opens no sound device. — `sound::tests::a_run_with_nobody_listening_opens_no_device`
+- And playing into it does nothing rather than failing. — `sound::tests::a_sound_played_into_silence_is_dropped`
 - One frame, drawn and written, with no window. — Verified by hand below;
   `Renderer::offscreen` returning `None` is the only arm a machine with an
   adapter cannot reach, and spec 0077 covers it.
@@ -78,6 +98,11 @@ had when the thirteen that exist were photographed.
   same readout, same cue: the staging survived the move from five real
   seconds to three hundred fixed steps.
 - **All seventeen**, which is thirteen games and the arcade's four.
+- **That `frames_of` is the one that takes the silent system.** Two call
+  sites, one each: the windowed path in `Arriving::resumed` keeps
+  `SoundSystem::new`. Which constructor each one names is held by reading
+  the two lines, since there is no branch between them for a test to ask
+  about.
 
 ## Out of scope
 

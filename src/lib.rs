@@ -1239,7 +1239,11 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
     let mut scene = renderer::scene::Scene::new();
     let mut geometry = geometry::Geometry::new();
     let mut text_renderer = renderer::render_text::TextRenderer::new();
-    let sound_system = sound::SoundSystem::new();
+    // Silent, because nothing here has a window and nothing on the far
+    // side of it has ears: a picture is a still and a film carries no
+    // audio. Opened, this is the default sink, so a suite of picture tests
+    // plays the world's sounds into whatever room the machine is in.
+    let sound_system = sound::SoundSystem::silent();
 
     game.load(&mut renderer);
     game.initialize(

@@ -396,6 +396,27 @@ impl Default for SoundSystem {
 }
 
 impl SoundSystem {
+    /// One that holds no device, for a run nobody is listening to.
+    ///
+    /// **Because an offscreen run was playing into the room.** `frames_of`
+    /// draws without a window, for `--picture-to` and `--film-to`, and it
+    /// built the sound system like any other run: the default sink opened,
+    /// and every sound the world made over those seconds came out of the
+    /// machine's speakers. A game's test suite is dozens of those, so a
+    /// suite run in the background rang in whatever room the machine was
+    /// in. Jake, 2026-12-22, hearing it from across the house: *there are
+    /// occasional bell sounding sounds, they happen even when i'm away from
+    /// my machine.* Film carries no audio either, so there is nothing on
+    /// the far side of it that wanted the device.
+    ///
+    /// **No output rather than a flag**, because `None` is what every one
+    /// of the four places that reach for the device already handles: it is
+    /// the state a machine with no sound card is in, and that path was
+    /// written the day this type was.
+    pub fn silent() -> Self {
+        Self { output: None }
+    }
+
     pub fn new() -> Self {
         let output = match rodio::DeviceSinkBuilder::open_default_sink() {
             Ok(mut sink) => {
@@ -530,6 +551,35 @@ impl SoundSystem {
 
 #[cfg(test)]
 mod tests {
+    /// Spec 0079. A run with no window takes no sound device.
+    ///
+    /// **Because it was taking the default one.** `frames_of` draws
+    /// offscreen for `--picture-to` and `--film-to`, and it built the sound
+    /// system like a windowed run, so a game's picture tests played the
+    /// world into the room the machine was standing in. Jake heard it from
+    /// across the house on 2026-12-22.
+    #[test]
+    fn a_run_with_nobody_listening_opens_no_device() {
+        assert!(
+            super::SoundSystem::silent().output.is_none(),
+            "a silent sound system is holding an output device"
+        );
+    }
+
+    /// Spec 0079. And playing into it does nothing rather than failing.
+    ///
+    /// **Which is the state a machine with no sound card is already in**,
+    /// so this is the path `new` takes when the device will not open, and
+    /// not a second way of being quiet.
+    #[test]
+    fn a_sound_played_into_silence_is_dropped() {
+        let quiet = super::SoundSystem::silent();
+        let noise = super::Samples::new(44_100, vec![0.1; 128]);
+
+        quiet.play(&noise);
+        quiet.play_at(&noise, [1.0, 2.0, 3.0]);
+    }
+
     use super::*;
 
     /// Builds a WAV in memory: a header, a `fmt ` chunk, any chunks to step
