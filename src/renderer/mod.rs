@@ -1959,6 +1959,53 @@ impl Renderer {
     ///
     /// [`write_texture`]: Renderer::write_texture
     pub fn add_target(&mut self, width: u32, height: u32) -> TextureId {
+        let (texture, bind_group, into) = self.made_target(width, height);
+
+        // nothing cut out of it, so it goes in the passes that write depth
+        // without a texture bound, per spec 0047
+        self.holed.push(false);
+        self.textures.push(bind_group);
+        self.images.push(texture);
+
+        let id = TextureId(self.textures.len() - 1);
+
+        self.targets.insert(id.0, into);
+
+        id
+    }
+
+    /// Makes a target the size the window is now, keeping its id. Spec 0154.
+    ///
+    /// **Because a target's size is a resolution and the window's changes.**
+    /// Spec 0092's glass samples by screen position, so a target is the
+    /// picture the screen would show and anything smaller is that picture
+    /// read off fewer pixels than it is drawn on. xanadu's mirrors were
+    /// 640 square against a window half as many again across, and Jake,
+    /// 2026-12-22: *the reflections are blurry, I would expect to see more
+    /// detail from the rubik's cube.* A game that sizes them off the frame
+    /// has to be able to say so again when the frame changes.
+    ///
+    /// Does nothing to a texture that is not a target, or to one already
+    /// that size, so a game may call it every frame.
+    pub fn resize_target(&mut self, id: TextureId, width: u32, height: u32) {
+        let (width, height) = (width.max(1), height.max(1));
+
+        match self.targets.get(&id.0) {
+            Some(into) if into.size == (width, height) => return,
+            Some(_) => {}
+            None => return,
+        }
+
+        let (texture, bind_group, into) = self.made_target(width, height);
+
+        self.textures[id.0] = bind_group;
+        self.images[id.0] = texture;
+        self.targets.insert(id.0, into);
+    }
+
+    /// One target's texture, its bind group, and the `Target` that holds
+    /// the views. Shared by `add_target` and `resize_target`.
+    fn made_target(&self, width: u32, height: u32) -> (wgpu::Texture, wgpu::BindGroup, Target) {
         let (width, height) = (width.max(1), height.max(1));
         // the same count the window's frame uses, because the pipelines are
         // built for one number and a pass cannot disagree with them
@@ -2018,24 +2065,16 @@ impl Renderer {
             ],
         });
 
-        // nothing cut out of it, so it goes in the passes that write depth
-        // without a texture bound, per spec 0047
-        self.holed.push(false);
-        self.textures.push(bind_group);
-        self.images.push(texture);
-        let id = TextureId(self.textures.len() - 1);
-
-        self.targets.insert(
-            id.0,
+        (
+            texture,
+            bind_group,
             Target {
                 size: (width, height),
                 view,
                 colour: multisampled(&self.device, width, height, self.drawn, samples),
                 depth: depth::DepthTexture::new(&self.device, width, height, samples),
             },
-        );
-
-        id
+        )
     }
 
     /// Hands back what a target holds, as pixels. Spec 0090.

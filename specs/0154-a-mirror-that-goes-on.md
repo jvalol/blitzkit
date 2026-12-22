@@ -55,7 +55,17 @@ under a pixel across in anything this engine has drawn.
 
 **A game pays for depth in pixels as well as passes**, and it chooses: the
 targets are the game's own, so it may make each level smaller than the one
-above it. The engine does not resize them.
+above it. The engine never picks a size.
+
+**`Renderer::resize_target`** makes an existing target over at a new size,
+keeping its id, so a game that sizes its mirrors off the frame can say so
+again when the frame changes. A target's size is a resolution: spec 0092's
+glass samples by screen position, so anything smaller than the frame is the
+picture the screen would show read off fewer pixels than it is drawn on.
+xanadu's were 640 square against a window half as many again across, which
+Jake read as blur in the Rubik's cube. It does nothing to a texture that is
+not a target or to one already that size, so a game may call it every
+frame.
 
 ## Acceptance criteria
 
@@ -69,6 +79,13 @@ above it. The engine does not resize them.
 - A chain longer than the cap is cut and counted — `renderer::scene::tests::a_chain_past_the_cap_is_cut_and_counted`
 - A chain of one is a mirror with no recession rather than a panic — `renderer::tests::a_chain_of_one_is_a_mirror_that_shows_no_mirror`
 - No chain is no mirror — `renderer::scene::tests::a_mirror_with_no_pictures_is_not_hung`
+
+## Verified by hand
+
+- `resize_target` gives a target the new size and leaves its id alone. It
+  makes GPU textures, which no test in this crate may do. Measured instead
+  through xanadu's corridor: at 640 square the reflected room is soft and
+  at the frame's own size it is not, same pose, same frame.
 
 ## Out of scope
 
