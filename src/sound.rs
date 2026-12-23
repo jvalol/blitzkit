@@ -389,12 +389,6 @@ struct Output {
     sink: rodio::MixerDeviceSink,
 }
 
-impl Default for SoundSystem {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl SoundSystem {
     /// One that holds no device, for a run nobody is listening to.
     ///
@@ -417,7 +411,19 @@ impl SoundSystem {
         Self { output: None }
     }
 
-    pub fn new() -> Self {
+    /// The one that takes the machine's sound device.
+    ///
+    /// **Shut to the crates outside this one, and the `Default` that was
+    /// a second door to it is gone.** Spec 0079 made `frames_of` silent
+    /// and Jake was still hearing bells from across the house: the
+    /// picture path was one of thirty-five places that opened the
+    /// default sink, and the other thirty-four were test modules in
+    /// xanadu and in every game. The engine's own conventions already
+    /// said none of them may need an audio device. Saying it again in
+    /// prose would have been the third time, so it is the compiler's job
+    /// now: `start` is the only caller there can be, and a test outside
+    /// this crate has `silent` and nothing else.
+    pub(crate) fn new() -> Self {
         let output = match rodio::DeviceSinkBuilder::open_default_sink() {
             Ok(mut sink) => {
                 sink.log_on_drop(false);
@@ -1063,7 +1069,7 @@ mod tests {
     /// can play it again.
     #[test]
     fn playing_does_not_consume_it() {
-        let sound = SoundSystem::new();
+        let sound = SoundSystem::silent();
         let mut run = Samples::new(44_100, vec![0.1, 0.2, 0.3]);
 
         sound.play(&run);

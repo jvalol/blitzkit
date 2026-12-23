@@ -75,6 +75,22 @@ device handles it, and the engine's own rule is that a missing device
 disables a feature rather than panicking. So this is not a second way of
 being quiet, it is the first one asked for on purpose.
 
+## The bells kept ringing, 2026-12-22
+
+Making `frames_of` silent was right and was not enough. Jake, hours later:
+*i am still getting audible tones.* The picture path was one of thirty-five
+places in this project that opened the machine's default sink, and the other
+thirty-four were test modules, in xanadu and in every one of the thirteen
+games. A suite run plays whatever the game under test plays, into whatever
+room the machine is standing in.
+
+This engine's own conventions already said no test may need a GPU, a window
+or an audio device. Writing it a third time in prose would have bought what
+the first two bought. So `SoundSystem::new` is `pub(crate)` now, the `Default`
+that was a second door to it is gone, and the only caller there can be is
+`Arriving::resumed`. A test in any other crate has `silent` and nothing else,
+and a test in this one that wants a device has to say so inside the walls.
+
 ## Acceptance criteria
 
 - A run with no window opens no sound device. — `sound::tests::a_run_with_nobody_listening_opens_no_device`
@@ -103,6 +119,9 @@ being quiet, it is the first one asked for on purpose.
   `SoundSystem::new`. Which constructor each one names is held by reading
   the two lines, since there is no branch between them for a test to ask
   about.
+- **That nothing outside this crate can open a device.** Held by the
+  compiler since 2026-12-22, which is why there is no test here: `new` is
+  `pub(crate)` and a crate that calls it does not build.
 
 ## Out of scope
 
