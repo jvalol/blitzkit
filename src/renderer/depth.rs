@@ -649,4 +649,28 @@ mod shader {
             "the two shaders differ by more than the depth type"
         );
     }
+
+    /// Spec 0155's pass reads the same depth and had to make the same
+    /// substitution, so it gets the same guard: a cloud pass that will not
+    /// build on a device without multisampling takes the whole engine down
+    /// at startup, exactly as the mesh one did.
+    #[test]
+    fn the_cloud_shader_asks_for_the_depth_it_is_given() {
+        let many = crate::renderer::cloud_source(super::SAMPLES[0]);
+        let one = crate::renderer::cloud_source(1);
+
+        assert!(
+            many.contains("texture_depth_multisampled_2d"),
+            "the multisampled cloud shader asks for a plain depth texture"
+        );
+        assert!(
+            one.contains("texture_depth_2d") && !one.contains("texture_depth_multisampled_2d"),
+            "the fallback cloud shader asks for a multisampled depth texture"
+        );
+        assert_eq!(
+            many.len() - one.len(),
+            "_multisampled".len(),
+            "the two cloud shaders differ by more than the depth type"
+        );
+    }
 }

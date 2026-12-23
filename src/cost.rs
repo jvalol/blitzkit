@@ -55,7 +55,11 @@ pub const GLASS: usize = TARGET + 1;
 /// is the same shape of thing. It gets a column before it gets a room.
 pub const LENS: usize = GLASS + 1;
 /// How many slots there are, which is two queries each.
-pub const PASSES: usize = LENS + 1;
+/// Spec 0155's weather, which is the last thing to write colour in the
+/// world and so the last slot here.
+pub const CLOUD: usize = LENS + 1;
+
+pub const PASSES: usize = CLOUD + 1;
 
 /// What each pass is called, for a readout and for a sweep's columns.
 pub fn pass_name(slot: usize) -> &'static str {
@@ -68,6 +72,7 @@ pub fn pass_name(slot: usize) -> &'static str {
         TARGET => "target",
         GLASS => "glass",
         LENS => "lens",
+        CLOUD => "cloud",
         _ if slot >= FIRST_LAMP_FACE => "lamps",
         _ => "spots",
     }

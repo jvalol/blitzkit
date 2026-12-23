@@ -269,6 +269,12 @@ pub struct Renderer {
     images: Vec<wgpu::Texture>,
     /// the fields of air clouds are read out of, per spec 0155
     volumes: Vec<wgpu::TextureView>,
+    /// and how they are read: repeating on all three axes, so a field that
+    /// tiles covers a sky
+    volume_sampler: wgpu::Sampler,
+    cloud_layout: wgpu::BindGroupLayout,
+    cloud_pipeline: wgpu::RenderPipeline,
+    cloud_buffer: wgpu::Buffer,
     /// One bind group per set of them, built the first frame that asks and
     /// kept: in practice a scene has one or two surfaces wearing a bump or
     /// a mask, and a map of sets is what stops a draw call rebuilding a
@@ -1558,6 +1564,28 @@ impl Renderer {
 
         let lens_buffer = create_buffer(&device, 0, wgpu::BufferUsages::VERTEX);
 
+        // **Repeating on all three axes**, per spec 0155, so a field of air
+        // that tiles covers a whole sky from a volume a game can afford to
+        // hold.
+        let volume_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Volume Sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let cloud_layout = create_cloud_layout(&device);
+        let cloud_pipeline = create_cloud_pipeline(&device, drawn, &cloud_layout, samples);
+        let cloud_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Cloud"),
+            size: std::mem::size_of::<Clouded>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         // and twice more again for water, per spec 0075, which is the same
         // pass in every way but its fragment stage. A mesh handed over by
         // `add_water_mesh` is drawn by these and everything else by the pair
@@ -1713,6 +1741,10 @@ impl Renderer {
             texture_bind_group_layout,
             sampler,
             volumes: Vec::new(),
+            volume_sampler,
+            cloud_layout,
+            cloud_pipeline,
+            cloud_buffer,
             instance_buffer,
             bumped: std::collections::HashMap::new(),
             flat_view,
@@ -4628,6 +4660,91 @@ impl Renderer {
             }
         }
 
+        // and spec 0155's weather, last of everything that writes colour
+        // in the world, because the march reads the depth the rest of it
+        // left behind and lays the cloud over what they drew.
+        if let Some(cloud) = scene.cloud() {
+            if let Some(field) = cloud.shape.and_then(|id| self.volumes.get(id.0)) {
+                let eye = self.camera.position;
+                let back = self.camera.view_projection_from_the_eye().inverse();
+                let written = Clouded {
+                    back: back.to_cols_array(),
+                    eye: [eye.x, eye.y, eye.z, cloud.cover],
+                    at: [
+                        cloud.at.x - eye.x,
+                        cloud.at.y - eye.y,
+                        cloud.at.z - eye.z,
+                        cloud.floor,
+                    ],
+                    sun: {
+                        let way = cloud.sunward.normalize_or(glam::Vec3::Y);
+
+                        [way.x, way.y, way.z, cloud.ceiling]
+                    },
+                    sunlit: [
+                        cloud.sunlit.x,
+                        cloud.sunlit.y,
+                        cloud.sunlit.z,
+                        cloud.across.max(1.0),
+                    ],
+                    ambient: [cloud.ambient.x, cloud.ambient.y, cloud.ambient.z, 0.0],
+                    drift: [cloud.drift.x, cloud.drift.y, cloud.drift.z, 0.0],
+                };
+
+                self.queue
+                    .write_buffer(&self.cloud_buffer, 0, bytemuck::bytes_of(&written));
+
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Cloud Bind Group"),
+                    layout: &self.cloud_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.cloud_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(field),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.volume_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&self.depth.view),
+                        },
+                    ],
+                });
+                let (into, onto) = match &self.colour {
+                    Some(many) => (many, Some(view)),
+                    None => (view, None),
+                };
+                let mut cloud_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Cloud Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: into,
+                        depth_slice: None,
+                        resolve_target: onto,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    // **Nothing attached**, because the depth is bound as a
+                    // texture here and a pass may not do both.
+                    depth_stencil_attachment: None,
+                    timestamp_writes: timing_writes(&mut self.timing, crate::cost::CLOUD),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                cloud_pass.set_pipeline(&self.cloud_pipeline);
+                cloud_pass.set_bind_group(0, &group, &[]);
+                cloud_pass.draw(0..3, 0..1);
+            }
+        }
+
         // **A target gets no interface painted over it.** Spec 0090: a
         // mirror showing the help text backwards is a mirror of the
         // screen rather than of the room. This is the only pass the two
@@ -6698,6 +6815,152 @@ struct Tracing {
 
 unsafe impl bytemuck::Pod for Tracing {}
 unsafe impl bytemuck::Zeroable for Tracing {}
+
+/// What spec 0155's cloud pass reads: the shell, the field, and the light.
+///
+/// Relative to the eye, per spec 0051, except for `eye` itself, which is
+/// added back on when the field is read so that weather stands in the
+/// world rather than sliding about as you walk.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+struct Clouded {
+    /// clip space back to where the eye stands
+    back: [f32; 16],
+    /// xyz the eye in the world, w how much of the sky is cloud
+    eye: [f32; 4],
+    /// xyz the middle of the shell from the eye, w how far its floor
+    /// stands from that middle
+    at: [f32; 4],
+    /// xyz which way the sun lies, w how far the ceiling stands
+    sun: [f32; 4],
+    /// rgb what the cloud takes from the sun, w how far the field is
+    /// stretched over the world
+    sunlit: [f32; 4],
+    /// rgb what it takes from the sky around it, w spare
+    ambient: [f32; 4],
+    /// xyz where the field has been carried to, w spare
+    drift: [f32; 4],
+}
+
+unsafe impl bytemuck::Pod for Clouded {}
+unsafe impl bytemuck::Zeroable for Clouded {}
+
+/// The cloud shader's source, for a given sample count.
+///
+/// The same substitution the mesh shader makes, and for the same reason:
+/// a device that will not multisample has a depth texture of another type,
+/// and the only thing that would exercise the fallback is a run.
+pub fn cloud_source(samples: u32) -> std::borrow::Cow<'static, str> {
+    const SOURCE: &str = include_str!("../../res/shaders/cloud.wgsl");
+
+    if samples > 1 {
+        std::borrow::Cow::Borrowed(SOURCE)
+    } else {
+        std::borrow::Cow::Owned(SOURCE.replace("texture_depth_multisampled_2d", "texture_depth_2d"))
+    }
+}
+
+/// What the cloud pass binds: its own uniform, the field, how the field is
+/// read, and the depth the scene left behind.
+fn create_cloud_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Cloud Bind Group Layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: true,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Spec 0155's pass: one triangle over the screen, no depth attached, and
+/// the cloud laid over what is already there.
+fn create_cloud_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    layout: &wgpu::BindGroupLayout,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Cloud Shader"),
+        source: wgpu::ShaderSource::Wgsl(cloud_source(samples)),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Cloud Pipeline Layout"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Cloud Pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fragment_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                // **Premultiplied**, because the march gives colour that
+                // has already been dimmed by what stands in front of it
+                // inside the cloud. Ordinary alpha blending would dim it
+                // a second time.
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        // **None at all**, rather than a read-only test.** The march stops
+        // itself at whatever the scene drew, which a depth test cannot do:
+        // a test would throw the whole ray away where a hill stands at the
+        // bottom of it, cloud and all.
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
 
 /// Spec 0098's shader, read the way `mesh_source` reads the mesh one: the
 /// renderer compiles this, and `shaders::TRACE` is the same file read as
