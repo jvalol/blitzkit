@@ -7,6 +7,7 @@
 //!
 //! A game never sees a wgpu type. Anything uploaded comes back as a handle.
 
+pub mod cloud;
 pub mod coplanar;
 mod culling;
 pub mod depth;
@@ -266,6 +267,8 @@ pub struct Renderer {
     /// picture that changed had to become a second texture that nothing
     /// ever freed.
     images: Vec<wgpu::Texture>,
+    /// the fields of air clouds are read out of, per spec 0155
+    volumes: Vec<wgpu::TextureView>,
     /// One bind group per set of them, built the first frame that asks and
     /// kept: in practice a scene has one or two surfaces wearing a bump or
     /// a mask, and a map of sets is what stops a draw call rebuilding a
@@ -1709,6 +1712,7 @@ impl Renderer {
             scene_bounds: shadow::default_bounds(),
             texture_bind_group_layout,
             sampler,
+            volumes: Vec::new(),
             instance_buffer,
             bumped: std::collections::HashMap::new(),
             flat_view,
@@ -1963,6 +1967,82 @@ impl Renderer {
         self.hand_the_staging_back();
 
         TextureId(self.textures.len() - 1)
+    }
+
+    /// A field of air for a cloud to be read out of. Spec 0155.
+    ///
+    /// Takes `width * height * depth * 4` bytes, RGBA, read as numbers
+    /// rather than as colour, and sampled with repeat on all three axes.
+    /// What a game puts in the four channels is its own business; xanadu's
+    /// sky uses the first for a cloud's mass and the rest for the detail
+    /// that ravels its edge.
+    ///
+    /// **Refused rather than guessed at** when the bytes do not match the
+    /// size. A volume is big enough that a wrong stride draws something
+    /// plausible and wrong, which is worse than nothing, so this gives back
+    /// no id and the frame has no cloud in it.
+    pub fn add_volume(
+        &mut self,
+        width: u32,
+        height: u32,
+        depth: u32,
+        pixels: &[u8],
+    ) -> Option<scene::VolumeId> {
+        let wanted = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(depth as usize)?
+            .checked_mul(4)?;
+
+        if wanted == 0 || pixels.len() != wanted {
+            return None;
+        }
+
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Volume"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: depth,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            // **Numbers and not colour.** A density read through sRGB comes
+            // back bent the way spec 0110 describes a bump map coming back
+            // bent, and a cloud's edge is where that bend is worst.
+            format: crate::texture::DATA,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: depth,
+            },
+        );
+
+        self.volumes
+            .push(texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D3),
+                ..Default::default()
+            }));
+        self.hand_the_staging_back();
+
+        Some(scene::VolumeId(self.volumes.len() - 1))
     }
 
     /// A texture the renderer draws into. Spec 0090.
@@ -9597,6 +9677,35 @@ mod uniform_tests {
 #[cfg(test)]
 mod asked {
     use super::*;
+
+    /// Spec 0155. A volume is big enough that a wrong stride draws
+    /// something plausible and wrong, which is worse than nothing.
+    #[test]
+    fn a_volume_that_does_not_match_its_size_is_refused() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(16, 16)) else {
+            return;
+        };
+        let right = vec![0u8; 4 * 4 * 4 * 4];
+
+        assert!(
+            renderer.add_volume(4, 4, 4, &right).is_some(),
+            "a volume whose bytes match its size was refused, so this proves nothing"
+        );
+        assert!(
+            renderer
+                .add_volume(4, 4, 4, &right[..right.len() - 4])
+                .is_none(),
+            "a volume four bytes short was taken"
+        );
+        assert!(
+            renderer.add_volume(4, 4, 5, &right).is_none(),
+            "a volume a layer short was taken"
+        );
+        assert!(
+            renderer.add_volume(0, 4, 4, &[]).is_none(),
+            "a volume with no width was taken"
+        );
+    }
 
     /// A picture is its own pixels, per spec 0142.
     ///

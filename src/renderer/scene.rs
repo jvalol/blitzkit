@@ -23,6 +23,15 @@ pub struct MeshId(pub(crate) usize);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TextureId(pub(crate) usize);
 
+/// A field of air a cloud's shape is read out of. Spec 0155.
+///
+/// **Its own kind and not a `TextureId`.** Only the cloud pass and the
+/// tracer read one, nothing else may be drawn wearing it, and the mistake
+/// of handing one to `push_textured` should be caught where it is written
+/// rather than drawn as a smear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VolumeId(pub(crate) usize);
+
 impl TextureId {
     /// The one white pixel every untextured mesh is drawn with.
     pub const WHITE: TextureId = TextureId(0);
@@ -569,6 +578,8 @@ pub struct Scene {
     glass: Vec<Glass>,
     /// And the surfaces that look at them. Spec 0098.
     lenses: Vec<Lens>,
+    /// at most one, per spec 0155
+    cloud: Option<Cloud>,
     /// The ball of air this frame has, as its middle, its ground's reach
     /// and how far the air goes past that. Spec 0122.
     air_ball: Option<(Vec3, f32, f32)>,
@@ -752,6 +763,7 @@ impl Scene {
         self.mirrors.clear();
         self.glass.clear();
         self.lenses.clear();
+        self.cloud = None;
         self.air_ball = None;
         self.air_about = None;
         self.backdrop = None;
@@ -1774,6 +1786,27 @@ impl Scene {
         &self.lenses
     }
 
+    /// Puts weather in the sky. Spec 0155.
+    ///
+    /// **One a frame, and the last one wins.** A second march down every
+    /// ray is a second pass over every pixel of sky, which is the one cost
+    /// here worth refusing outright, and a shell shaped by height holds
+    /// every kind of cloud anyway.
+    ///
+    /// A cloud with no shape to read, or with its floor at or above its
+    /// ceiling, is held like any other and drawn as nothing.
+    pub fn push_cloud(&mut self, cloud: Cloud) {
+        self.cloud = Some(cloud);
+    }
+
+    /// The cloud this frame is to be drawn with, if it has one worth
+    /// drawing.
+    pub fn cloud(&self) -> Option<&Cloud> {
+        self.cloud
+            .as_ref()
+            .filter(|one| one.shape.is_some() && one.floor < one.ceiling)
+    }
+
     /// Says once what pushing a large scene every frame is costing, and
     /// that there is another way. Spec 0068.
     ///
@@ -2215,6 +2248,38 @@ impl Mirror {
     pub fn level_of(&self, picture: TextureId) -> Option<usize> {
         self.chain().iter().position(|held| *held == picture)
     }
+}
+
+/// A shell of air with weather in it. Spec 0155.
+///
+/// **One shell and every kind of cloud.** What makes a cloud flat or heaped
+/// or wispy is where in the shell it stands, so a game wanting sheets low
+/// down, cauliflower in the middle and wisps high up hands over one tall
+/// shell rather than three, and the ray is walked once.
+#[derive(Debug, Clone, Copy)]
+pub struct Cloud {
+    /// Where the shell is centred, which on a world that is a ball is the
+    /// middle of it.
+    pub at: Vec3,
+    /// How far from `at` the cloud's floor and ceiling stand.
+    pub floor: f32,
+    pub ceiling: f32,
+    /// What carries its shape, read with repeat on all three axes.
+    pub shape: Option<VolumeId>,
+    /// How far the shape is stretched over the world, in metres a turn of
+    /// the volume.
+    pub across: f32,
+    /// How much of the sky is cloud: nought is clear and one is shut.
+    pub cover: f32,
+    /// Where the shape has been carried to, so the game moves its own
+    /// weather.
+    pub drift: Vec3,
+    /// Which way the sun lies from here.
+    pub sunward: Vec3,
+    /// What the cloud takes from the sun, and what it takes from the sky
+    /// around it.
+    pub sunlit: Vec3,
+    pub ambient: Vec3,
 }
 
 /// A surface that bends what is behind it, traced against the boxes the
@@ -5033,6 +5098,73 @@ mod tests {
             scene.batches(false).len(),
             3,
             "an unbumped push should not land in a bumped batch"
+        );
+    }
+
+    fn a_cloud() -> Cloud {
+        Cloud {
+            at: Vec3::ZERO,
+            floor: 1000.0,
+            ceiling: 1400.0,
+            shape: Some(VolumeId(0)),
+            across: 4000.0,
+            cover: 0.5,
+            drift: Vec3::ZERO,
+            sunward: Vec3::Y,
+            sunlit: Vec3::ONE,
+            ambient: Vec3::splat(0.4),
+        }
+    }
+
+    /// Spec 0155. A second march down every ray is a second pass over
+    /// every pixel of sky, so there is one cloud and the last one wins.
+    #[test]
+    fn one_cloud_a_frame() {
+        let mut scene = Scene::default();
+
+        scene.push_cloud(a_cloud());
+        scene.push_cloud(Cloud {
+            ceiling: 2200.0,
+            ..a_cloud()
+        });
+
+        let held = scene.cloud().expect("a cloud was pushed");
+
+        assert_eq!(
+            held.ceiling, 2200.0,
+            "the scene kept the first cloud rather than the second"
+        );
+    }
+
+    /// Spec 0155. And nothing is drawn for one with no shape to read or
+    /// with its shell turned inside out, which is not an error.
+    #[test]
+    fn a_cloud_without_a_volume_is_not_drawn() {
+        let mut scene = Scene::default();
+
+        scene.push_cloud(Cloud {
+            shape: None,
+            ..a_cloud()
+        });
+
+        assert!(scene.cloud().is_none(), "a cloud with no shape was drawn");
+
+        scene.push_cloud(Cloud {
+            floor: 1400.0,
+            ceiling: 1000.0,
+            ..a_cloud()
+        });
+
+        assert!(
+            scene.cloud().is_none(),
+            "a shell with its floor above its ceiling was drawn"
+        );
+
+        scene.push_cloud(a_cloud());
+
+        assert!(
+            scene.cloud().is_some(),
+            "a sound cloud was refused, so this proves nothing"
         );
     }
 }
