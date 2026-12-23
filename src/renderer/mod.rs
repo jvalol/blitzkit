@@ -381,9 +381,28 @@ pub struct Pooling {
 /// nought to three, and a cloud deck is over the lot.
 pub const OVER_THE_WORLD: u8 = 4;
 
+/// Over a shell, for a thing that stands on one, per spec 0146.
+///
+/// **Five, because a cloud is two meshes and one of them is on top of the
+/// other.** [`add_shell_mesh`] puts everything it makes at
+/// [`OVER_THE_WORLD`], which is right for a cloud deck's painted sphere
+/// and leaves the lumps that stand on that sphere in the same layer as
+/// it. Inside a layer the order is mesh order, so which of the two wins
+/// is which was handed over first, and in xanadu the sphere is made
+/// seventeen lines after the lumps. Measured on the garden frame under
+/// an overcast sky: where paint and lumps disagreed, the paint was on
+/// top of 82.9% of them, and lifting the paint half a kilometre above
+/// every lump did not change it, because none of this was ever about
+/// where the two were. Jake: *the clouds are hidden*.
+///
+/// It is the same shape as the fault this layering was written for, where
+/// the baths' water painted over the foam above it because the water's
+/// mesh was made later in the same function.
+pub const OVER_THE_SKY: u8 = 5;
+
 /// The highest layer a see-through mesh can be drawn in, per spec 0146.
 ///
-/// **Five, because something stands over the sky's own decks.** This was
+/// **Six, because something stands over the sky's own decks.** This was
 /// [`OVER_THE_WORLD`] and said in the same breath as it until 2026-12-20,
 /// when xanadu's Bifröst climbed past them: the bridge reaches 2,600
 /// metres and the highest of that world's cloud decks hangs at a
@@ -392,10 +411,10 @@ pub const OVER_THE_WORLD: u8 = 4;
 /// everything that is in the world and the wrong one for a thing that
 /// leaves it.
 ///
-/// Raise it again when something wants a seventh rung: what that costs is
+/// Raise it again when something wants an eighth rung: what that costs is
 /// one more walk of a frame's batch list, and `draw_over` holds anything
 /// above it at the top rather than dropping it out of the picture.
-pub const OVER_ALL: u8 = 5;
+pub const OVER_ALL: u8 = 6;
 
 struct GpuMesh {
     /// Spec 0075: drawn by the water pipelines rather than the ordinary ones.
@@ -2503,6 +2522,18 @@ impl Renderer {
     ///
     /// Does nothing to an opaque mesh: those are sorted by the depth buffer,
     /// which is the whole of why they need no help here.
+    /// Which layer a mesh is drawn in, which is what `draw_over` set.
+    ///
+    /// **So a game can hold its own stack in a test.** The rung a mesh
+    /// lands on is the whole of which of two see-through things is on
+    /// top, and a game that cares has no way to say so otherwise: xanadu
+    /// found its cloud painted over its own lumps and had nothing but a
+    /// picture to catch it coming back. A mesh this renderer does not
+    /// have reads as nought, the layer everything starts in.
+    pub fn drawn_over(&self, mesh: MeshId) -> u8 {
+        self.meshes.get(mesh.0).map_or(0, |one| one.over)
+    }
+
     pub fn draw_over(&mut self, mesh: MeshId, over: u8) {
         if mesh.0 >= self.meshes.len() {
             log::warn!(
@@ -11108,6 +11139,90 @@ mod asked {
             "at the top layer the near sheet reads r {} b {} where the \
              control read r {} b {}: a cloud deck is still painting over \
              what stands above it",
+            red,
+            blue,
+            was_red,
+            was_blue
+        );
+    }
+
+    /// Spec 0146: and a shell can be drawn over another shell, which is
+    /// what a cloud made of two meshes needs.
+    ///
+    /// **Because the test above only answers a mesh that is not a shell.**
+    /// Both halves of a cloud deck come from `add_shell_mesh`, so both land
+    /// at `OVER_THE_WORLD` and the one handed over later wins. In xanadu
+    /// that is the painted sphere, and the lumps standing on it were behind
+    /// it in every overcast frame.
+    ///
+    /// **With its own negative control**, the same as the test above: the
+    /// frame is drawn twice and the one call is the only difference.
+    #[test]
+    fn a_shell_over_the_sky_is_drawn_over_another_shell() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(32, 32)) else {
+            return;
+        };
+
+        let up = [0.0, 1.0, 0.0];
+        let sheet = |z: f32| {
+            crate::mesh::MeshData::new(
+                vec![
+                    crate::mesh::Vertex::new([-4.0, -4.0, z], up, [0.0, 1.0]),
+                    crate::mesh::Vertex::new([4.0, -4.0, z], up, [1.0, 1.0]),
+                    crate::mesh::Vertex::new([4.0, 4.0, z], up, [1.0, 0.0]),
+                    crate::mesh::Vertex::new([-4.0, 4.0, z], up, [0.0, 0.0]),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            )
+        };
+        // the near one made first, so the later-made far one is over it on
+        // mesh order alone, which is the fault
+        let near = renderer.add_shell_mesh(&sheet(-1.0));
+        let far = renderer.add_shell_mesh(&sheet(-2.0));
+
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let mut scene = Scene::new();
+        scene.light.intensity = 0.0;
+        scene.light.ambient = glam::Vec3::ONE;
+        scene.push_colored(
+            near,
+            &crate::mesh::Transform::default(),
+            glam::vec4(1.0, 0.0, 0.0, 0.5),
+        );
+        scene.push_colored(
+            far,
+            &crate::mesh::Transform::default(),
+            glam::vec4(0.0, 0.0, 1.0, 0.5),
+        );
+
+        let at = ((16 * 32) + 16) * 4;
+        let control = renderer.picture(&scene, &geometry, &text).pixels;
+        let (was_red, was_blue) = (control[at], control[at + 2]);
+
+        renderer.draw_over(near, OVER_THE_SKY);
+
+        let shot = renderer.picture(&scene, &geometry, &text).pixels;
+        let (red, blue) = (shot[at], shot[at + 2]);
+
+        assert!(
+            was_blue > was_red,
+            "the control reads r {} b {}: the far shell was already drawn \
+             under the near one, so this test is not testing anything",
+            was_red,
+            was_blue
+        );
+        assert!(
+            red > blue,
+            "over the sky the near shell reads r {} b {} where the control \
+             read r {} b {}: a shell is still painting over a shell that \
+             stands on it",
             red,
             blue,
             was_red,

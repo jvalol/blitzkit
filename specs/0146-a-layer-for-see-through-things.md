@@ -58,7 +58,19 @@ depth buffer ordering that pass whatever order it is drawn in.
 the baths are water, crust, bubbles and steam at nought to three, and a shell
 is over the lot. Raising it costs one more walk of a frame's batch list.
 
-`OVER_ALL` is five, and is over the shell. **Because over the world is the
+`OVER_THE_SKY` is five, and is over the shell. **Because a cloud is two
+meshes and one of them stands on the other.** `add_shell_mesh` puts
+everything it makes at `OVER_THE_WORLD`, which is right for a cloud deck's
+painted sphere and leaves the lumps standing on that sphere in the layer with
+it, where the order is mesh order and the sphere in xanadu is made seventeen
+lines later. Measured on the garden frame under an overcast sky: where the
+paint and the lumps disagreed, the paint was on top of 82.9% of them, and
+lifting the paint half a kilometre above every lump changed nothing, because
+none of it was ever about where the two were. Jake: *the clouds are hidden*.
+It is the same fault this layering was written for, where the baths' water
+painted over the foam above it.
+
+`OVER_ALL` is six, and is over that. **Because over the world is the
 wrong answer for a thing that leaves it.** This was `OVER_THE_WORLD` and said
 in the same breath as it until 2026-12-20, when xanadu's Bifröst climbed past
 the sky: the bridge reaches 2,600 metres, that world's highest cloud deck
@@ -72,6 +84,7 @@ thing that stands above its own sky here.
 - a shell of sky is still drawn over what is under it — `renderer::asked::a_shell_of_sky_is_drawn_over_what_is_under_it`
 - and is still a sky, now at `OVER_THE_WORLD` — `renderer::asked::a_shell_of_sky_is_a_sky`
 - a mesh at `OVER_ALL` is drawn over a shell of sky, whatever order the two were made in — `renderer::asked::a_mesh_at_the_top_layer_is_drawn_over_a_shell`
+- a shell at `OVER_THE_SKY` is drawn over another shell, whatever order the two were made in — `renderer::asked::a_shell_over_the_sky_is_drawn_over_another_shell`
 
 ## Out of scope
 
