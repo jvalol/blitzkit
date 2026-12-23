@@ -660,6 +660,19 @@ impl Renderer {
     /// Nothing at all on a machine with no adapter, which is what a plain
     /// container is: a picture test skips there rather than failing.
     pub async fn offscreen(width: u32, height: u32) -> Option<Self> {
+        // **And nothing when a run has asked for no pictures.** Spec 0156.
+        // It is here rather than beside the comparison because a third of
+        // this project's GPU tests never reach the comparison: they build a
+        // renderer, draw, and read the pixels themselves. Every one of them
+        // already has the no-adapter arm, so the lever that is read here is
+        // answered by code they all have and none of them had to be
+        // touched. `PICTURES_REQUIRED` still refuses it, in `picture`.
+        if std::env::var("SKIP_PICTURES").is_ok() {
+            eprintln!("SKIP_PICTURES is set, so no renderer was made");
+
+            return None;
+        }
+
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
         // **Asked for once.** This used to ask here only to learn whether

@@ -218,8 +218,18 @@ fn drawn_within(
     allowed: f32,
     build: impl FnOnce(&mut Renderer, &mut Geometry, &mut TextRenderer) -> (Scene, Camera),
 ) -> bool {
+    let skipping = std::env::var("SKIP_PICTURES").is_ok();
+
+    if let Some(why) = refused(skipping, blessing()) {
+        panic!("{} was not checked: {}", reference.display(), why);
+    }
+
     let Some(mut renderer) = pollster::block_on(Renderer::offscreen(wide, tall)) else {
-        return no_adapter(reference, std::env::var("PICTURES_REQUIRED").is_ok());
+        return stood_down(
+            reference,
+            skipping,
+            std::env::var("PICTURES_REQUIRED").is_ok(),
+        );
     };
 
     let mut geometry = Geometry::new();
@@ -235,6 +245,30 @@ fn drawn_within(
     }
 
     true
+}
+
+/// Spec 0156: why a run that asked for no pictures may not have them.
+///
+/// **Away from the environment so it can be tested.** The same division
+/// `held` draws for `BLESS`: a test that set the variable would be setting
+/// it for every other test in the process, which run beside it.
+///
+/// **A blessing writes the drawn frame as the new reference**, and under
+/// `SKIP_PICTURES` there is no drawn frame. The silent version of this
+/// passes every picture test having blessed none of them, leaving every
+/// reference stale and every test green, which is spec 0077's fault
+/// wearing a different hat.
+///
+/// `PICTURES_REQUIRED` is not asked here. It refuses in `stood_down`,
+/// where it already refused a machine with no adapter, and refusing in two
+/// places is two places to keep in step.
+fn refused(skipping: bool, blessing: bool) -> Option<String> {
+    match skipping && blessing {
+        true => Some(
+            "BLESS writes what was drawn, and SKIP_PICTURES draws nothing to write".to_string(),
+        ),
+        false => None,
+    }
 }
 
 /// For a control: a test that breaks something on purpose and wants the
@@ -401,19 +435,22 @@ fn apart(was: &image::RgbaImage, now: &Picture) -> (usize, image::RgbaImage) {
 /// conclusion either, and the only thing that knows whether that matters is
 /// whatever ran it. `./check-all` sets it, because this machine has an
 /// adapter and a run of it that found none has gone wrong somewhere else.
-fn no_adapter(reference: &Path, required: bool) -> bool {
+fn stood_down(reference: &Path, skipping: bool, required: bool) -> bool {
+    let why = match skipping {
+        true => "SKIP_PICTURES was set",
+        false => "there is no adapter here",
+    };
+
     if required {
         panic!(
-            "no adapter here, so {} was not checked, and PICTURES_REQUIRED \
+            "{} was not checked because {}, and PICTURES_REQUIRED \
              says a run that checked nothing is a failed run",
-            reference.display()
+            reference.display(),
+            why
         );
     }
 
-    eprintln!(
-        "no adapter here, so {} was not checked",
-        reference.display()
-    );
+    eprintln!("{} was not checked because {}", reference.display(), why);
 
     false
 }
@@ -506,13 +543,53 @@ mod tests {
 
     #[test]
     fn a_skip_is_not_a_failure() {
-        assert!(!no_adapter(Path::new("nowhere/at-all.png"), false));
+        assert!(!stood_down(Path::new("nowhere/at-all.png"), false, false));
     }
 
     #[test]
     #[should_panic(expected = "a run that checked nothing is a failed run")]
     fn a_skip_is_a_failure_when_pictures_are_required() {
-        no_adapter(Path::new("nowhere/at-all.png"), true);
+        stood_down(Path::new("nowhere/at-all.png"), false, true);
+    }
+
+    // Spec 0156, the deliberate version of the same skip. The three
+    // answers go in as arguments for the reason the two above do: a test
+    // that set the variables would be setting them for every other test
+    // in the process.
+
+    #[test]
+    fn a_run_that_asks_for_nothing_is_refused_nothing() {
+        assert_eq!(refused(false, false), None);
+        assert_eq!(refused(false, true), None);
+    }
+
+    #[test]
+    fn a_run_can_ask_for_no_pictures() {
+        assert_eq!(refused(true, false), None);
+    }
+
+    #[test]
+    fn blessing_nothing_is_refused() {
+        let Some(why) = refused(true, true) else {
+            panic!("a blessing of no pictures was allowed to pass");
+        };
+
+        assert!(
+            why.contains("BLESS"),
+            "the refusal does not say which of the two refused: {}",
+            why
+        );
+    }
+
+    #[test]
+    fn a_skip_asked_for_is_not_a_failure() {
+        assert!(!stood_down(Path::new("nowhere/at-all.png"), true, false));
+    }
+
+    #[test]
+    #[should_panic(expected = "SKIP_PICTURES was set")]
+    fn a_run_that_requires_pictures_will_not_skip_them() {
+        stood_down(Path::new("nowhere/at-all.png"), true, true);
     }
 
     // Spec 0083. Both of these write real files, which is the whole claim,
