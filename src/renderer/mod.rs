@@ -275,6 +275,12 @@ pub struct Renderer {
     cloud_layout: wgpu::BindGroupLayout,
     cloud_pipeline: wgpu::RenderPipeline,
     cloud_buffer: wgpu::Buffer,
+    /// what a tracer is handed when the scene has no cloud: one pixel of
+    /// nothing, so the binding is always filled
+    blank_volume: wgpu::TextureView,
+    /// which field the trace group was last made with, so a frame that
+    /// changed it knows to make the group again
+    traced_field: Option<usize>,
     /// One bind group per set of them, built the first frame that asks and
     /// kept: in practice a scene has one or two surfaces wearing a bump or
     /// a mask, and a map of sets is what stops a draw call rebuilding a
@@ -1527,6 +1533,36 @@ impl Renderer {
             count: None,
         }));
 
+        // and spec 0155's cloud, so a ray that reaches the sky walks the
+        // same shell the eye does. None of these is a storage buffer, so
+        // the count above is untouched by them.
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        });
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+
         let trace_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Trace Bind Group Layout"),
             entries: &entries,
@@ -1535,6 +1571,46 @@ impl Renderer {
         let seen_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Seen Buffer"),
             size: std::mem::size_of::<Tracing>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // **Repeating on all three axes**, per spec 0155, so a field of air
+        // that tiles covers a whole sky from a volume a game can afford to
+        // hold.
+        let volume_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Volume Sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let blank = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("No Volume"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: crate::texture::DATA,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let blank_volume = blank.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D3),
+            ..Default::default()
+        });
+        let cloud_layout = create_cloud_layout(&device);
+        let cloud_pipeline = create_cloud_pipeline(&device, drawn, &cloud_layout, samples);
+        let cloud_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Cloud"),
+            size: std::mem::size_of::<Clouded>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1550,6 +1626,9 @@ impl Renderer {
                 tris: &pool_tris,
                 indices: &pool_indices,
                 vertices: &pool_vertices,
+                cloud: &cloud_buffer,
+                field: &blank_volume,
+                how: &volume_sampler,
             },
         );
 
@@ -1563,28 +1642,6 @@ impl Renderer {
         );
 
         let lens_buffer = create_buffer(&device, 0, wgpu::BufferUsages::VERTEX);
-
-        // **Repeating on all three axes**, per spec 0155, so a field of air
-        // that tiles covers a whole sky from a volume a game can afford to
-        // hold.
-        let volume_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Volume Sampler"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-        let cloud_layout = create_cloud_layout(&device);
-        let cloud_pipeline = create_cloud_pipeline(&device, drawn, &cloud_layout, samples);
-        let cloud_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Cloud"),
-            size: std::mem::size_of::<Clouded>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         // and twice more again for water, per spec 0075, which is the same
         // pass in every way but its fragment stage. A mesh handed over by
@@ -1745,6 +1802,8 @@ impl Renderer {
             cloud_layout,
             cloud_pipeline,
             cloud_buffer,
+            blank_volume,
+            traced_field: None,
             instance_buffer,
             bumped: std::collections::HashMap::new(),
             flat_view,
@@ -4605,6 +4664,25 @@ impl Renderer {
         }
 
         self.upload_traced(scene);
+        // **The tracer holds its cloud in a bind group**, which a frame
+        // that changed the field has to have made again. Spec 0155.
+        let holds = scene.cloud().and_then(|one| one.shape).map(|id| id.0);
+
+        // **Written every frame, cloud or none**, because the tracer reads
+        // this buffer whatever the sky is doing and a stale one would show
+        // yesterday's weather in a mirror. With no cloud the shell comes
+        // out turned inside out, which the walk gives nothing for.
+        self.queue.write_buffer(
+            &self.cloud_buffer,
+            0,
+            bytemuck::bytes_of(&self.clouded(scene)),
+        );
+
+        if holds != self.traced_field {
+            self.traced_field = holds;
+            self.trace_stale = true;
+        }
+
         self.remake_trace_group();
 
         if lenses > 0 {
@@ -4665,35 +4743,6 @@ impl Renderer {
         // left behind and lays the cloud over what they drew.
         if let Some(cloud) = scene.cloud() {
             if let Some(field) = cloud.shape.and_then(|id| self.volumes.get(id.0)) {
-                let eye = self.camera.position;
-                let back = self.camera.view_projection_from_the_eye().inverse();
-                let written = Clouded {
-                    back: back.to_cols_array(),
-                    eye: [eye.x, eye.y, eye.z, cloud.cover],
-                    at: [
-                        cloud.at.x - eye.x,
-                        cloud.at.y - eye.y,
-                        cloud.at.z - eye.z,
-                        cloud.floor,
-                    ],
-                    sun: {
-                        let way = cloud.sunward.normalize_or(glam::Vec3::Y);
-
-                        [way.x, way.y, way.z, cloud.ceiling]
-                    },
-                    sunlit: [
-                        cloud.sunlit.x,
-                        cloud.sunlit.y,
-                        cloud.sunlit.z,
-                        cloud.across.max(1.0),
-                    ],
-                    ambient: [cloud.ambient.x, cloud.ambient.y, cloud.ambient.z, 0.0],
-                    drift: [cloud.drift.x, cloud.drift.y, cloud.drift.z, 0.0],
-                };
-
-                self.queue
-                    .write_buffer(&self.cloud_buffer, 0, bytemuck::bytes_of(&written));
-
                 let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Cloud Bind Group"),
                     layout: &self.cloud_layout,
@@ -5777,6 +5826,49 @@ impl Renderer {
     /// **Checked rather than done every frame.** A bind group is cheap and
     /// not free, and the pools stop growing once a game has pushed its
     /// meshes: the arcade makes this once at startup and never again.
+    /// What spec 0155's cloud comes to, for the pass and for the tracer
+    /// alike, which is the whole of what makes them agree.
+    ///
+    /// A frame with no cloud in it gets a shell turned inside out rather
+    /// than a flag, since the walk already gives nothing for one and a
+    /// second way of saying "no cloud" is a second thing to get wrong.
+    fn clouded(&self, scene: &Scene) -> Clouded {
+        let eye = self.camera.position;
+        let back = self.camera.view_projection_from_the_eye().inverse();
+        let Some(cloud) = scene.cloud() else {
+            return Clouded {
+                back: back.to_cols_array(),
+                eye: [eye.x, eye.y, eye.z, 0.0],
+                at: [0.0, 0.0, 0.0, 1.0],
+                sun: [0.0, 1.0, 0.0, 0.0],
+                sunlit: [0.0; 4],
+                ambient: [0.0; 4],
+                drift: [0.0; 4],
+            };
+        };
+        let way = cloud.sunward.normalize_or(glam::Vec3::Y);
+
+        Clouded {
+            back: back.to_cols_array(),
+            eye: [eye.x, eye.y, eye.z, cloud.cover],
+            at: [
+                cloud.at.x - eye.x,
+                cloud.at.y - eye.y,
+                cloud.at.z - eye.z,
+                cloud.floor,
+            ],
+            sun: [way.x, way.y, way.z, cloud.ceiling],
+            sunlit: [
+                cloud.sunlit.x,
+                cloud.sunlit.y,
+                cloud.sunlit.z,
+                cloud.across.max(1.0),
+            ],
+            ambient: [cloud.ambient.x, cloud.ambient.y, cloud.ambient.z, 0.0],
+            drift: [cloud.drift.x, cloud.drift.y, cloud.drift.z, 0.0],
+        }
+    }
+
     fn remake_trace_group(&mut self) {
         if !self.trace_stale {
             return;
@@ -5793,6 +5885,12 @@ impl Renderer {
                 tris: &self.pool_tris,
                 indices: &self.pool_indices,
                 vertices: &self.pool_vertices,
+                cloud: &self.cloud_buffer,
+                field: self
+                    .traced_field
+                    .and_then(|n| self.volumes.get(n))
+                    .unwrap_or(&self.blank_volume),
+                how: &self.volume_sampler,
             },
         );
         self.trace_stale = false;
@@ -6851,14 +6949,26 @@ unsafe impl bytemuck::Zeroable for Clouded {}
 /// a device that will not multisample has a depth texture of another type,
 /// and the only thing that would exercise the fallback is a run.
 pub fn cloud_source(samples: u32) -> std::borrow::Cow<'static, str> {
-    const SOURCE: &str = include_str!("../../res/shaders/cloud.wgsl");
+    let whole = format!(
+        "{}\n{}",
+        CLOUD_BODY,
+        include_str!("../../res/shaders/cloud.wgsl")
+    );
 
     if samples > 1 {
-        std::borrow::Cow::Borrowed(SOURCE)
+        std::borrow::Cow::Owned(whole)
     } else {
-        std::borrow::Cow::Owned(SOURCE.replace("texture_depth_multisampled_2d", "texture_depth_2d"))
+        std::borrow::Cow::Owned(whole.replace("texture_depth_multisampled_2d", "texture_depth_2d"))
     }
 }
+
+/// The walk through a cloud, spliced into every shader that does one.
+///
+/// **Text and not a second copy**, because WGSL has no way to include a
+/// file and the alternative is the same arithmetic written twice. A mirror
+/// showing a different sky from the window beside it is the fault spec
+/// 0067 is about, and two copies of a march is how it happens.
+pub const CLOUD_BODY: &str = include_str!("../../res/shaders/cloud_body.wgsl");
 
 /// What the cloud pass binds: its own uniform, the field, how the field is
 /// read, and the depth the scene left behind.
@@ -6965,8 +7075,14 @@ fn create_cloud_pipeline(
 /// Spec 0098's shader, read the way `mesh_source` reads the mesh one: the
 /// renderer compiles this, and `shaders::TRACE` is the same file read as
 /// text so no number in a test can disagree with the one that ships.
-fn trace_source() -> &'static str {
-    include_str!("../../res/shaders/trace.wgsl")
+pub(crate) fn trace_source() -> String {
+    // **The same walk the cloud pass runs**, per spec 0155, so a traced
+    // mirror standing outdoors shows the weather the window does.
+    format!(
+        "{}\n{}",
+        CLOUD_BODY,
+        include_str!("../../res/shaders/trace.wgsl")
+    )
 }
 
 /// Spec 0098's pipeline. Its own, because it shares no bind group with the
@@ -7137,6 +7253,11 @@ struct TraceBuffers<'a> {
     tris: &'a wgpu::Buffer,
     indices: &'a wgpu::Buffer,
     vertices: &'a wgpu::Buffer,
+    /// and spec 0155's cloud: what it is, the field it is read out of, and
+    /// how that field is read
+    cloud: &'a wgpu::Buffer,
+    field: &'a wgpu::TextureView,
+    how: &'a wgpu::Sampler,
 }
 
 /// And the group itself. Made again whenever one of the pools grew, because
@@ -7156,17 +7277,32 @@ fn trace_group(
         of.vertices,
     ];
 
+    let mut entries = order
+        .iter()
+        .enumerate()
+        .map(|(binding, buffer)| wgpu::BindGroupEntry {
+            binding: binding as u32,
+            resource: buffer.as_entire_binding(),
+        })
+        .collect::<Vec<_>>();
+
+    entries.push(wgpu::BindGroupEntry {
+        binding: 7,
+        resource: of.cloud.as_entire_binding(),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 8,
+        resource: wgpu::BindingResource::TextureView(of.field),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 9,
+        resource: wgpu::BindingResource::Sampler(of.how),
+    });
+
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Trace Bind Group"),
         layout,
-        entries: &order
-            .iter()
-            .enumerate()
-            .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                binding: binding as u32,
-                resource: buffer.as_entire_binding(),
-            })
-            .collect::<Vec<_>>(),
+        entries: &entries,
     })
 }
 

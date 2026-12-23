@@ -108,6 +108,21 @@ struct Placed {
 // wrong bytes. The tracer wants the position and nothing else.
 @group(0) @binding(6) var<storage, read> vertices: array<f32>;
 
+// and spec 0155's weather, so a ray that reaches the sky walks the shell
+// the eye walks rather than coming back a flat colour. The walk itself is
+// spliced in ahead of this file and is the cloud pass's own.
+@group(0) @binding(7) var<uniform> cloud: Cloud;
+@group(0) @binding(8) var shape: texture_3d<f32>;
+@group(0) @binding(9) var how: sampler;
+
+// What a ray that found nothing comes back as: the room's own ambient,
+// with whatever cloud stands along the way laid over it.
+fn sky_along(start: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
+    let got = cloud_along(start, way, 1.0e9);
+
+    return tracing.ambient.rgb * (1.0 - got.a) + got.rgb;
+}
+
 fn corner(vertex: u32) -> vec3<f32> {
     let at = vertex * 8u;
 
@@ -475,7 +490,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     for (var n: u32 = 0u; n < BOUNCES; n = n + 1u) {
         let hit = trace(at, onward);
 
-        got = got + carried * shade(hit, at + onward * hit.at);
+        if hit.met {
+            got = got + carried * shade(hit, at + onward * hit.at);
+        } else {
+            got = got + carried * sky_along(at, onward);
+        }
 
         if (!hit.met) {
             break;

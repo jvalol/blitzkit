@@ -212,4 +212,42 @@ mod tests {
             walk.to
         );
     }
+
+    /// Spec 0155. A mirror showing a different sky from the window beside
+    /// it is what two copies of this walk would look like, so there is one
+    /// and both shaders are spliced with it.
+    ///
+    /// Its control is the last pair of checks: were `CLOUD_BODY` empty,
+    /// every `contains` above it would pass and prove nothing.
+    #[test]
+    fn both_passes_are_told_the_same_cloud() {
+        let body = crate::renderer::CLOUD_BODY;
+        let pass = crate::renderer::cloud_source(8);
+        let tracer = crate::renderer::trace_source();
+
+        assert!(
+            pass.contains(body),
+            "the cloud pass does not carry the walk"
+        );
+        assert!(tracer.contains(body), "the tracer does not carry the walk");
+        assert_eq!(
+            pass.matches("fn cloud_along").count(),
+            1,
+            "the cloud pass has more than one walk in it"
+        );
+        assert_eq!(
+            tracer.matches("fn cloud_along").count(),
+            1,
+            "the tracer has more than one walk in it"
+        );
+        assert!(
+            body.contains("fn cloud_along") && body.contains("fn thick_at"),
+            "the walk is not in the text both of them are spliced with"
+        );
+        assert!(
+            body.len() > 1000,
+            "the walk is {} bytes, which is too few to be the march",
+            body.len()
+        );
+    }
 }

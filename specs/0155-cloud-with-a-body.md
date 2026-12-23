@@ -1,6 +1,6 @@
 # 0155 Cloud with a body
 
-**Status:** draft
+**Status:** implemented
 **Date:** 2026-12-23
 
 ## Goal
@@ -95,7 +95,7 @@ in it.
 - A cloud pushed with no volume draws nothing. —
   `renderer::scene::tests::a_cloud_without_a_volume_is_not_drawn`
 - The pass asks for the depth the device gives it. —
-  `renderer::depth::tests::the_cloud_shader_asks_for_the_depth_it_is_given`
+  `renderer::depth::shader::the_cloud_shader_asks_for_the_depth_it_is_given`
 - The cloud a traced ray walks is the one the eye walks, read from one
   place. — `renderer::cloud::tests::both_passes_are_told_the_same_cloud`
 - A ray leaving the shell outward stops at the floor rather than walking
