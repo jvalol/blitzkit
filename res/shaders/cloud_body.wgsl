@@ -20,14 +20,13 @@ struct Cloud {
     // rgb what the cloud takes from the sun, w how far the shape is
     // stretched over the world
     sunlit: vec4<f32>,
-    // rgb what it takes from the sky around it, w unused
+    // rgb what it takes from the sky around it, w how much of a ray a
+    // unit of the field takes
     ambient: vec4<f32>,
     // xyz where the shape has been carried to, w unused
     drift: vec4<f32>,
 };
 
-// How much of a ray a unit of the field takes.
-const THICK: f32 = 0.055;
 // How far apart two samples down a ray stand, and the bounds on how many
 // of them there are. Said once in `renderer::cloud` and again here,
 // because a shader cannot read a constant out of Rust.
@@ -97,11 +96,18 @@ fn thick_at(p: vec3<f32>) -> f32 {
 
     // coverage is a threshold on the field, so nought is a clear sky and
     // one is a ceiling right across
-    var d = mass * band - (1.0 - cloud.eye.w);
+    var d = mass - (1.0 - cloud.eye.w);
 
     if d <= 0.0 {
         return 0.0;
     }
+
+    // **The band shapes what passed the threshold, not what is offered to
+    // it.** Thinning the field first and then cutting it takes the whole
+    // shell below the cut at once: with the band inside the threshold a
+    // fair sky came out empty, because the mean of the field is about a
+    // half and the band halves it again before it is asked.
+    d = d * band;
 
     // and the same field again at eight times the scale, which is what
     // ravels the edge rather than leaving it a smooth blob
@@ -122,6 +128,14 @@ fn toward_the_sun(p: vec3<f32>) -> f32 {
     }
 
     return piled;
+}
+
+// A number between nought and one, the same every frame for a given way
+// and different for every neighbouring one.
+fn scattered(way: vec3<f32>) -> f32 {
+    let n = dot(way, vec3<f32>(127.1, 311.7, 74.7));
+
+    return fract(sin(n) * 43758.5453);
 }
 
 // The whole walk: what a ray picks up crossing the shell, premultiplied,
@@ -169,8 +183,12 @@ fn cloud_along(start: vec3<f32>, way: vec3<f32>, reaches: f32) -> vec4<f32> {
 
     let steps = clamp(i32(ceil((ends - began) / APART)), FEWEST, MOST);
     let step = (ends - began) / f32(steps);
-    // a half step in, so the first sample is not on the shell's own skin
-    var walk = start + way * (began + step * 0.5);
+    // **Each ray starts a different fraction of a step in.** Every ray
+    // starting at the same place puts all their samples on the same
+    // shells of air, and those shells read as pale diagonal streaks
+    // across the sky wherever the cloud is thin. Scattering the starts
+    // turns the banding into grain, which the eye does not find.
+    var walk = start + way * (began + step * scattered(way));
     var colour = vec3<f32>(0.0);
     var through = 1.0;
 
@@ -178,11 +196,11 @@ fn cloud_along(start: vec3<f32>, way: vec3<f32>, reaches: f32) -> vec4<f32> {
         let d = thick_at(walk);
 
         if d > 0.0 {
-            let shut = toward_the_sun(walk) * THICK;
+            let shut = toward_the_sun(walk) * cloud.ambient.w;
             let lit = cloud.sunlit.rgb * exp(-shut) + cloud.ambient.rgb;
             // Beer's law over the step, so a long step takes as much as
             // the short ones it stands for
-            let took = 1.0 - exp(-d * THICK * step);
+            let took = 1.0 - exp(-d * cloud.ambient.w * step);
             colour = colour + lit * took * through;
             through = through * (1.0 - took);
 

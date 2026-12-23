@@ -5864,7 +5864,12 @@ impl Renderer {
                 cloud.sunlit.z,
                 cloud.across.max(1.0),
             ],
-            ambient: [cloud.ambient.x, cloud.ambient.y, cloud.ambient.z, 0.0],
+            ambient: [
+                cloud.ambient.x,
+                cloud.ambient.y,
+                cloud.ambient.z,
+                cloud.dense.max(0.0),
+            ],
             drift: [cloud.drift.x, cloud.drift.y, cloud.drift.z, 0.0],
         }
     }
@@ -6934,7 +6939,8 @@ struct Clouded {
     /// rgb what the cloud takes from the sun, w how far the field is
     /// stretched over the world
     sunlit: [f32; 4],
-    /// rgb what it takes from the sky around it, w spare
+    /// rgb what it takes from the sky around it, w how much of a ray a
+    /// unit of the field takes
     ambient: [f32; 4],
     /// xyz where the field has been carried to, w spare
     drift: [f32; 4],

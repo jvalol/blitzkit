@@ -49,6 +49,14 @@ through the cloud above it. Density becomes extinction by Beer's law, and what
 the eye receives is accumulated front to back until the ray is opaque, where it
 stops early.
 
+**How dense the cloud is belongs to the game**, not to the engine: a thin
+high sheet and a summer thunderhead are the same march at two values of it.
+
+**Each ray starts a different fraction of a step in.** Every ray starting at
+the same place puts all their samples on the same shells of air, which read
+as pale diagonal streaks across the sky wherever the cloud is thin. Scattered
+starts turn that banding into grain.
+
 **Coverage is a threshold on the volume**, not a second texture: nought is a
 clear sky and one is a solid ceiling. The shape is read at two scales, the
 second at eight times the first, so the field has both a cloud's mass and its

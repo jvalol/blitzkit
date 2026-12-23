@@ -2271,6 +2271,12 @@ pub struct Cloud {
     pub across: f32,
     /// How much of the sky is cloud: nought is clear and one is shut.
     pub cover: f32,
+    /// How much of a ray a unit of the field takes, per metre.
+    ///
+    /// **The game's and not the engine's**, because how dense weather is
+    /// belongs to the weather. A thin high sheet and a summer thunderhead
+    /// are the same march at two of these.
+    pub dense: f32,
     /// Where the shape has been carried to, so the game moves its own
     /// weather.
     pub drift: Vec3,
@@ -5109,6 +5115,7 @@ mod tests {
             shape: Some(VolumeId(0)),
             across: 4000.0,
             cover: 0.5,
+            dense: 0.055,
             drift: Vec3::ZERO,
             sunward: Vec3::Y,
             sunlit: Vec3::ONE,
