@@ -4679,7 +4679,7 @@ impl Renderer {
         self.upload_traced(scene);
         // **The tracer holds its cloud in a bind group**, which a frame
         // that changed the field has to have made again. Spec 0155.
-        let holds = scene.cloud().and_then(|one| one.shape).map(|id| id.0);
+        let holds = scene.cloud_field().map(|id| id.0);
 
         // **Written every frame, cloud or none**, because the tracer reads
         // this buffer whatever the sky is doing and a stale one would show
@@ -4754,8 +4754,8 @@ impl Renderer {
         // and spec 0155's weather, last of everything that writes colour
         // in the world, because the march reads the depth the rest of it
         // left behind and lays the cloud over what they drew.
-        if let Some(cloud) = scene.cloud() {
-            if let Some(field) = cloud.shape.and_then(|id| self.volumes.get(id.0)) {
+        {
+            if let Some(field) = scene.cloud_field().and_then(|id| self.volumes.get(id.0)) {
                 let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Cloud Bind Group"),
                     layout: &self.cloud_layout,
@@ -5848,42 +5848,50 @@ impl Renderer {
     fn clouded(&self, scene: &Scene) -> Clouded {
         let eye = self.camera.position;
         let back = self.camera.view_projection_from_the_eye().inverse();
-        let Some(cloud) = scene.cloud() else {
-            return Clouded {
-                back: back.to_cols_array(),
-                eye: [eye.x, eye.y, eye.z, 0.0],
-                at: [0.0, 0.0, 0.0, 1.0],
-                sun: [0.0, 1.0, 0.0, 0.0],
-                sunlit: [0.0; 4],
-                ambient: [0.0; 4],
-                drift: [0.0; 4],
+        let mut clouds = [CloudOne::default(); crate::renderer::scene::MOST_CLOUDS];
+        let mut many = 0;
+
+        for one in scene.clouds() {
+            // **Nought stays nought, rather than becoming an up.** A zero
+            // sunward is how spec 0157 says a cloud is its own light, so
+            // normalising it to anything would quietly give it an hour.
+            let way = one.sunward.normalize_or_zero();
+
+            clouds[many] = CloudOne {
+                at: [
+                    one.at.x - eye.x,
+                    one.at.y - eye.y,
+                    one.at.z - eye.z,
+                    one.floor,
+                ],
+                sun: [way.x, way.y, way.z, one.ceiling],
+                sunlit: [
+                    one.sunlit.x,
+                    one.sunlit.y,
+                    one.sunlit.z,
+                    one.across.max(1.0),
+                ],
+                ambient: [
+                    one.ambient.x,
+                    one.ambient.y,
+                    one.ambient.z,
+                    one.dense.max(0.0),
+                ],
+                drift: [one.drift.x, one.drift.y, one.drift.z, one.cover],
+                toward: {
+                    let axis = one.toward.normalize_or(glam::Vec3::Y);
+
+                    [axis.x, axis.y, axis.z, one.reach.max(0.0)]
+                },
+                banks: [one.banks, 0.0, 0.0, 0.0],
             };
-        };
-        let way = cloud.sunward.normalize_or(glam::Vec3::Y);
+            many += 1;
+        }
 
         Clouded {
             back: back.to_cols_array(),
-            eye: [eye.x, eye.y, eye.z, cloud.cover],
-            at: [
-                cloud.at.x - eye.x,
-                cloud.at.y - eye.y,
-                cloud.at.z - eye.z,
-                cloud.floor,
-            ],
-            sun: [way.x, way.y, way.z, cloud.ceiling],
-            sunlit: [
-                cloud.sunlit.x,
-                cloud.sunlit.y,
-                cloud.sunlit.z,
-                cloud.across.max(1.0),
-            ],
-            ambient: [
-                cloud.ambient.x,
-                cloud.ambient.y,
-                cloud.ambient.z,
-                cloud.dense.max(0.0),
-            ],
-            drift: [cloud.drift.x, cloud.drift.y, cloud.drift.z, 0.0],
+            eye: [eye.x, eye.y, eye.z, many as f32],
+            clouds,
         }
     }
 
@@ -6932,31 +6940,53 @@ struct Tracing {
 unsafe impl bytemuck::Pod for Tracing {}
 unsafe impl bytemuck::Zeroable for Tracing {}
 
-/// What spec 0155's cloud pass reads: the shell, the field, and the light.
+/// One of the clouds spec 0157's pass reads: the shell, the field, the
+/// light, and how far it holds.
 ///
-/// Relative to the eye, per spec 0051, except for `eye` itself, which is
-/// added back on when the field is read so that weather stands in the
-/// world rather than sliding about as you walk.
+/// Relative to the eye, per spec 0051.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default)]
+struct CloudOne {
+    /// xyz the middle of the shell from the eye, w how far its floor
+    /// stands from that middle
+    at: [f32; 4],
+    /// xyz which way the sun lies, nought for a cloud that is its own
+    /// light, w how far the ceiling stands
+    sun: [f32; 4],
+    /// rgb what the cloud takes from the sun, or is in its own right, w
+    /// how far the field is stretched over the world
+    sunlit: [f32; 4],
+    /// rgb what it takes from the sky around it, w how much of a ray a
+    /// unit of the field takes
+    ambient: [f32; 4],
+    /// xyz where the field has been carried to, w how much of the sky is
+    /// cloud
+    drift: [f32; 4],
+    /// xyz which way its own axis runs from the shell's middle, w how far
+    /// from that axis it holds, nought for everywhere
+    toward: [f32; 4],
+    /// x how far the band's floor climbs by the edge of that reach, yzw
+    /// spare
+    banks: [f32; 4],
+}
+
+unsafe impl bytemuck::Pod for CloudOne {}
+unsafe impl bytemuck::Zeroable for CloudOne {}
+
+/// What spec 0157's cloud pass reads: the frame's clouds, and what they
+/// are all read against.
+///
+/// `eye` is in the world rather than relative to itself, and is added back
+/// on when the field is read so that weather stands in the world rather
+/// than sliding about as you walk.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 struct Clouded {
     /// clip space back to where the eye stands
     back: [f32; 16],
-    /// xyz the eye in the world, w how much of the sky is cloud
+    /// xyz the eye in the world, w how many of the clouds below to walk
     eye: [f32; 4],
-    /// xyz the middle of the shell from the eye, w how far its floor
-    /// stands from that middle
-    at: [f32; 4],
-    /// xyz which way the sun lies, w how far the ceiling stands
-    sun: [f32; 4],
-    /// rgb what the cloud takes from the sun, w how far the field is
-    /// stretched over the world
-    sunlit: [f32; 4],
-    /// rgb what it takes from the sky around it, w how much of a ray a
-    /// unit of the field takes
-    ambient: [f32; 4],
-    /// xyz where the field has been carried to, w spare
-    drift: [f32; 4],
+    clouds: [CloudOne; crate::renderer::scene::MOST_CLOUDS],
 }
 
 unsafe impl bytemuck::Pod for Clouded {}

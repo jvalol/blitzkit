@@ -579,7 +579,7 @@ pub struct Scene {
     /// And the surfaces that look at them. Spec 0098.
     lenses: Vec<Lens>,
     /// at most one, per spec 0155
-    cloud: Option<Cloud>,
+    clouds: Vec<Cloud>,
     /// The ball of air this frame has, as its middle, its ground's reach
     /// and how far the air goes past that. Spec 0122.
     air_ball: Option<(Vec3, f32, f32)>,
@@ -763,7 +763,7 @@ impl Scene {
         self.mirrors.clear();
         self.glass.clear();
         self.lenses.clear();
-        self.cloud = None;
+        self.clouds.clear();
         self.air_ball = None;
         self.air_about = None;
         self.backdrop = None;
@@ -1786,25 +1786,46 @@ impl Scene {
         &self.lenses
     }
 
-    /// Puts weather in the sky. Spec 0155.
+    /// Puts weather in the sky, or a cloud a place of its own has.
+    /// Specs 0155 and 0157.
     ///
-    /// **One a frame, and the last one wins.** A second march down every
-    /// ray is a second pass over every pixel of sky, which is the one cost
-    /// here worth refusing outright, and a shell shaped by height holds
-    /// every kind of cloud anyway.
+    /// **Up to [`MOST_CLOUDS`] a frame, and they are walked together.**
+    /// Spec 0155 took one, because a second march is a second pass over
+    /// every pixel of sky. What it buys here is not a second march: the
+    /// clouds of a frame share one walk, and a cloud the sample is outside
+    /// answers nought before any of the field is read, so a second one
+    /// costs the pixels it is actually in.
+    ///
+    /// A fifth is dropped. A frame that quietly grew a pass would be worse
+    /// than one that quietly lost a cloud.
     ///
     /// A cloud with no shape to read, or with its floor at or above its
     /// ceiling, is held like any other and drawn as nothing.
     pub fn push_cloud(&mut self, cloud: Cloud) {
-        self.cloud = Some(cloud);
+        if self.clouds.len() < MOST_CLOUDS {
+            self.clouds.push(cloud);
+        }
     }
 
-    /// The cloud this frame is to be drawn with, if it has one worth
-    /// drawing.
-    pub fn cloud(&self) -> Option<&Cloud> {
-        self.cloud
-            .as_ref()
-            .filter(|one| one.shape.is_some() && one.floor < one.ceiling)
+    /// The clouds this frame is to be drawn with, those worth drawing.
+    ///
+    /// **Every one reads the field the first named.** A shader binds the
+    /// textures it was built with, so a volume per cloud is a bind group
+    /// per cloud; one naming another is dropped, which is the answer spec
+    /// 0155 gives one naming none.
+    pub fn clouds(&self) -> impl Iterator<Item = &Cloud> {
+        let field = self.clouds.iter().find_map(|one| one.shape);
+
+        self.clouds
+            .iter()
+            .filter(move |one| one.shape.is_some() && one.shape == field)
+            .filter(|one| one.floor < one.ceiling)
+    }
+
+    /// The field every cloud of this frame is read out of, if any of them
+    /// is drawn at all.
+    pub fn cloud_field(&self) -> Option<VolumeId> {
+        self.clouds().find_map(|one| one.shape)
     }
 
     /// Says once what pushing a large scene every frame is costing, and
@@ -2252,6 +2273,14 @@ impl Mirror {
 
 /// A shell of air with weather in it. Spec 0155.
 ///
+/// How many clouds one frame may carry. Spec 0157.
+///
+/// **Four because the uniform holds four**, and the uniform holds four
+/// because every cloud a sample stands in is a read of the field at that
+/// sample and a game with a dozen of them has built a second renderer by
+/// accident.
+pub const MOST_CLOUDS: usize = 4;
+
 /// **One shell and every kind of cloud.** What makes a cloud flat or heaped
 /// or wispy is where in the shell it stands, so a game wanting sheets low
 /// down, cauliflower in the middle and wisps high up hands over one tall
@@ -2280,10 +2309,33 @@ pub struct Cloud {
     /// Where the shape has been carried to, so the game moves its own
     /// weather.
     pub drift: Vec3,
+    /// How far from its own axis it holds, in metres, with the last fifth
+    /// fading out. Nought reaches everywhere, which is the weather. Spec
+    /// 0157.
+    pub reach: f32,
+    /// How far the band's floor climbs by the edge of its `reach`, with
+    /// the square of the distance out. Spec 0157.
+    ///
+    /// **A bowl, which a shell cannot be on its own.** A sphere's surface
+    /// curves away from its own middle whichever side you stand, so no
+    /// placing of `at` gives a cloud that is low over a place and banked
+    /// up round it. Valhalla stands on its cloud and wants sky overhead,
+    /// which is a floor that climbs and nothing else is.
+    ///
+    /// Nought is level, which is the weather. It means nothing without a
+    /// `reach`, since what it climbs with is the share of one.
+    pub banks: f32,
+    /// Which way that axis runs from `at`, for a cloud that has a `reach`.
+    pub toward: Vec3,
     /// Which way the sun lies from here.
+    ///
+    /// **Nought means the cloud is its own light**, per spec 0157: the
+    /// march toward the sun is not walked and `sunlit` is the whole of its
+    /// colour, so it looks the same at every hour. Valhalla's gold is that,
+    /// and xanadu's spec 0298 is the argument for it.
     pub sunward: Vec3,
-    /// What the cloud takes from the sun, and what it takes from the sky
-    /// around it.
+    /// What the cloud takes from the sun, or is in its own right, and what
+    /// it takes from the sky around it.
     pub sunlit: Vec3,
     pub ambient: Vec3,
 }
@@ -5117,29 +5169,68 @@ mod tests {
             cover: 0.5,
             dense: 0.055,
             drift: Vec3::ZERO,
+            reach: 0.0,
+            banks: 0.0,
+            toward: Vec3::Y,
             sunward: Vec3::Y,
             sunlit: Vec3::ONE,
             ambient: Vec3::splat(0.4),
         }
     }
 
-    /// Spec 0155. A second march down every ray is a second pass over
-    /// every pixel of sky, so there is one cloud and the last one wins.
+    /// Spec 0157. Four are kept and walked together; a fifth is dropped,
+    /// because a frame that quietly grew a pass is worse than one that
+    /// quietly lost a cloud.
     #[test]
-    fn one_cloud_a_frame() {
+    fn a_frame_holds_four_clouds() {
+        let mut scene = Scene::default();
+
+        for n in 0..6 {
+            scene.push_cloud(Cloud {
+                ceiling: 1400.0 + n as f32,
+                ..a_cloud()
+            });
+        }
+
+        let held: Vec<f32> = scene.clouds().map(|one| one.ceiling).collect();
+
+        assert_eq!(
+            held,
+            vec![1400.0, 1401.0, 1402.0, 1403.0],
+            "the frame did not keep the first four and drop the rest"
+        );
+    }
+
+    /// Spec 0157. A shader binds the textures it was built with, so every
+    /// cloud of a frame reads the field the first one named.
+    #[test]
+    fn a_cloud_reading_another_field_is_not_drawn() {
         let mut scene = Scene::default();
 
         scene.push_cloud(a_cloud());
         scene.push_cloud(Cloud {
+            shape: Some(VolumeId(1)),
             ceiling: 2200.0,
             ..a_cloud()
         });
+        scene.push_cloud(Cloud {
+            ceiling: 1800.0,
+            ..a_cloud()
+        });
 
-        let held = scene.cloud().expect("a cloud was pushed");
+        let held: Vec<f32> = scene.clouds().map(|one| one.ceiling).collect();
 
         assert_eq!(
-            held.ceiling, 2200.0,
-            "the scene kept the first cloud rather than the second"
+            held,
+            vec![1400.0, 1800.0],
+            "a cloud reading another field was drawn, or one reading the \
+             right field was dropped with it"
+        );
+
+        assert_eq!(
+            scene.cloud_field(),
+            Some(VolumeId(0)),
+            "the frame's field is not the one the first cloud named"
         );
     }
 
@@ -5154,7 +5245,7 @@ mod tests {
             ..a_cloud()
         });
 
-        assert!(scene.cloud().is_none(), "a cloud with no shape was drawn");
+        assert_eq!(scene.clouds().count(), 0, "a cloud with no shape was drawn");
 
         scene.push_cloud(Cloud {
             floor: 1400.0,
@@ -5162,15 +5253,17 @@ mod tests {
             ..a_cloud()
         });
 
-        assert!(
-            scene.cloud().is_none(),
+        assert_eq!(
+            scene.clouds().count(),
+            0,
             "a shell with its floor above its ceiling was drawn"
         );
 
         scene.push_cloud(a_cloud());
 
-        assert!(
-            scene.cloud().is_some(),
+        assert_eq!(
+            scene.clouds().count(),
+            1,
             "a sound cloud was refused, so this proves nothing"
         );
     }

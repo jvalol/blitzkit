@@ -24,8 +24,9 @@ behind it, which is a direct consequence of the cloud having no body to be lit.
 where its shell is centred, the radius of its floor and of its ceiling, which
 volume carries its shape, how far the shape is stretched over the world, how
 much of the sky it covers, where the sun is, and what colours it takes from the
-sun and from the sky around it. The engine draws at most one cloud a frame; a
-second push replaces the first.
+sun and from the sky around it. The engine drew at most one cloud a frame and
+a second push replaced the first; **spec 0157 takes that up to four**, walked
+by one ray, which is what this one's cap was really about.
 
 **A volume is a texture with depth.** `Renderer::add_volume` takes width,
 height, depth and that many RGBA bytes, and gives back a `TextureId` that only
@@ -98,8 +99,8 @@ in it.
   `renderer::cloud::tests::a_longer_way_through_takes_more_steps_up_to_a_cap`
 - A volume whose bytes do not match its size is refused. —
   `renderer::asked::a_volume_that_does_not_match_its_size_is_refused`
-- A second cloud in one frame replaces the first. —
-  `renderer::scene::tests::one_cloud_a_frame`
+- A second cloud in one frame is kept too, since spec 0157. —
+  `renderer::scene::tests::a_frame_holds_four_clouds`
 - A cloud pushed with no volume draws nothing. —
   `renderer::scene::tests::a_cloud_without_a_volume_is_not_drawn`
 - The pass asks for the depth the device gives it. —
@@ -134,5 +135,7 @@ behaviour above instead.
 
 - More than one march a frame. One shell is one walk down the ray, and the
   shell holds every kind of cloud by shaping density with height, so this is
-  a cap on cost rather than on what the sky can look like.
+  a cap on cost rather than on what the sky can look like. **Spec 0157 keeps
+  the march and lets four clouds share it**, which is this line read as what
+  it says rather than as a cap on how many clouds there are.
 - Weather that moves itself. The game hands over an offset each frame.

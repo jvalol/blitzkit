@@ -48,6 +48,87 @@ impl Walk {
     }
 }
 
+/// Where a ray enters and leaves every shell of a frame at once.
+///
+/// Spec 0157's union: the march runs from the nearest shell any of them
+/// offers to the farthest, because two marches are two sets of samples
+/// down one ray, and two clouds that overlap composited apart are two
+/// sheets rather than air sharing a space.
+///
+/// Gives nothing when the ray meets none of them.
+pub fn walk_them(shells: &[(Vec3, f32, f32)], from: Vec3, way: Vec3) -> Option<Walk> {
+    shells
+        .iter()
+        .filter_map(|(at, floor, ceiling)| walk(from, way, *at, *floor, *ceiling))
+        .reduce(|one, two| Walk {
+            from: one.from.min(two.from),
+            to: one.to.max(two.to),
+        })
+}
+
+/// How far a bowl's band has climbed at a point, in metres. Spec 0157.
+///
+/// **With the square of the share, so the middle stays flat.** A floor
+/// that climbs from the first metre is a cone, and what Valhalla stands on
+/// is a yard with a lip round it. A `reach` or a `banks` of nought or less
+/// is level, which is the weather.
+///
+/// `toward` is which way the axis runs from the shell's middle; it need not
+/// be a unit vector.
+pub fn banked(p: Vec3, at: Vec3, toward: Vec3, reach: f32, banks: f32) -> f32 {
+    if reach <= 0.0 || banks <= 0.0 {
+        return 0.0;
+    }
+
+    let axis = toward.normalize_or(Vec3::Y);
+    let share = ((p - at).cross(axis).length() / reach).min(1.0);
+
+    banks * share * share
+}
+
+/// How much of a cloud bounded to a disc stands at a point, as a share of
+/// what the same point would hold if it reached everywhere. Spec 0157.
+///
+/// **The outer two thirds fade**, since a cut edge on cloud is a cut edge.
+/// A `reach` of nought or less holds everywhere, which is the weather.
+///
+/// `toward` is which way the disc's axis runs from the shell's middle; it
+/// need not be a unit vector.
+pub fn held_at(p: Vec3, at: Vec3, toward: Vec3, reach: f32) -> f32 {
+    if reach <= 0.0 {
+        return 1.0;
+    }
+
+    let axis = toward.normalize_or(Vec3::Y);
+    let out = (p - at).cross(axis).length();
+    let fades = reach * FADES_OVER;
+
+    match out <= fades {
+        true => 1.0,
+        false => (1.0 - (out - fades) / (reach - fades).max(1.0e-6)).clamp(0.0, 1.0),
+    }
+}
+
+/// Where in its reach a disc starts to fade out.
+///
+/// **A third of the way, not four fifths.** Cloud feathers; a disc that
+/// holds full density to within a fifth of its edge reads as a coin
+/// however smooth that fifth is, which is what the first build of
+/// Valhalla's gold looked like from the field. The billboards it replaces
+/// rolled their reach flat, which puts more of them inward than outward
+/// because the room out there is wider, and this is that in one number.
+pub const FADES_OVER: f32 = 0.35;
+
+/// Whether a cloud is its own light rather than the sun's. Spec 0157.
+///
+/// **Nought in `sunward` and not a flag of its own.** A cloud with no sun
+/// in it has nowhere to march toward, so the question the renderer has to
+/// answer and the question the game is asking are the same question, and
+/// one of them is already written down.
+pub fn its_own_light(sunward: Vec3) -> bool {
+    sunward.length_squared() < 1.0e-6
+}
+
 /// Where a ray enters and leaves a shell of air between two radii.
 ///
 /// `way` is taken to be a unit vector. Gives nothing when the ray never
@@ -219,6 +300,183 @@ mod tests {
     ///
     /// Its control is the last pair of checks: were `CLOUD_BODY` empty,
     /// every `contains` above it would pass and prove nothing.
+    /// Spec 0157: one walk covers every shell of the frame, so a ray
+    /// crossing two clouds takes one set of samples.
+    #[test]
+    fn one_walk_covers_every_shell() {
+        let at = Vec3::ZERO;
+        let from = Vec3::new(0.0, 0.0, 0.0);
+        let way = Vec3::Y;
+
+        let low = walk(from, way, at, 1000.0, 1400.0).expect("the low shell");
+        let high = walk(from, way, at, 1800.0, 2200.0).expect("the high shell");
+        let both =
+            walk_them(&[(at, 1000.0, 1400.0), (at, 1800.0, 2200.0)], from, way).expect("both");
+
+        assert_eq!(
+            (both.from, both.to),
+            (low.from.min(high.from), low.to.max(high.to)),
+            "the walk does not run from the nearest shell to the farthest"
+        );
+        assert!(
+            both.to > low.to,
+            "the walk stopped at the near shell, so the far one is never \
+             sampled at all"
+        );
+
+        // and nothing at all when the ray meets none of them
+        assert!(
+            walk_them(
+                &[(at, 1000.0, 1400.0)],
+                Vec3::new(0.0, 4000.0, 0.0),
+                Vec3::Y
+            )
+            .is_none(),
+            "a ray leaving the world was given something to walk"
+        );
+    }
+
+    /// Spec 0157: a cloud that belongs to a place holds nothing away from
+    /// it, so the weather is not gold wherever Valhalla's reach ends.
+    #[test]
+    fn a_disc_holds_nothing_outside_its_reach() {
+        let at = Vec3::ZERO;
+        let toward = Vec3::Y;
+        let reach = 300.0;
+        // a point a kilometre off the axis, at the same height
+        let far = Vec3::new(1000.0, 600.0, 0.0);
+
+        assert_eq!(
+            held_at(far, at, toward, reach),
+            0.0,
+            "a disc held something a kilometre outside a three hundred \
+             metre reach"
+        );
+
+        // and the edge fades rather than being cut
+        let edge = Vec3::new(reach * 0.9, 600.0, 0.0);
+        let held = held_at(edge, at, toward, reach);
+
+        assert!(
+            held > 0.0 && held < 1.0,
+            "the edge of a disc is cut rather than faded: {}",
+            held
+        );
+    }
+
+    /// And the other half of it, so the test above is asking something.
+    #[test]
+    fn a_disc_holds_inside_its_reach() {
+        let at = Vec3::ZERO;
+
+        assert_eq!(
+            held_at(Vec3::new(10.0, 600.0, 0.0), at, Vec3::Y, 300.0),
+            1.0,
+            "a point on a disc's own axis was not held"
+        );
+
+        // and a reach of nought is the weather, which is everywhere
+        assert_eq!(
+            held_at(Vec3::new(9000.0, 600.0, 0.0), at, Vec3::Y, 0.0),
+            1.0,
+            "a cloud reaching everywhere was bounded"
+        );
+    }
+
+    /// Spec 0157: nought in `sunward` is how a cloud says it has no hour,
+    /// so the march toward the sun is not walked at all.
+    #[test]
+    fn a_bowl_climbs_away_from_its_axis() {
+        let at = Vec3::ZERO;
+        let up = Vec3::Y;
+        let rim = banked(Vec3::new(600.0, 0.0, 0.0), at, up, 600.0, 300.0);
+        let half = banked(Vec3::new(300.0, 0.0, 0.0), at, up, 600.0, 300.0);
+
+        assert!(
+            (rim - 300.0).abs() < 0.01,
+            "a bowl's floor should be its whole bank up at the rim, and was {}",
+            rim
+        );
+        assert!(
+            half < rim * 0.5,
+            "halfway out a bowl should have climbed less than half its bank, and climbed {} of {}",
+            half,
+            rim
+        );
+        assert!(
+            banked(Vec3::new(5_000.0, 0.0, 0.0), at, up, 600.0, 300.0) == 300.0,
+            "past the rim a bowl should hold its bank rather than going on up"
+        );
+    }
+
+    #[test]
+    fn a_bowl_is_level_over_what_it_holds() {
+        let at = Vec3::ZERO;
+        let up = Vec3::Y;
+
+        assert_eq!(
+            banked(Vec3::new(0.0, 90.0, 0.0), at, up, 600.0, 300.0),
+            0.0,
+            "on its axis a bowl should be level, whatever the height"
+        );
+        assert_eq!(
+            banked(Vec3::new(600.0, 0.0, 0.0), at, up, 600.0, 0.0),
+            0.0,
+            "a cloud told to bank nowhere should be level at its rim"
+        );
+        assert_eq!(
+            banked(Vec3::new(600.0, 0.0, 0.0), at, up, 0.0, 300.0),
+            0.0,
+            "a cloud that reaches everywhere has no rim to bank at"
+        );
+    }
+
+    #[test]
+    fn a_cloud_with_no_sun_is_its_own_light() {
+        assert!(
+            its_own_light(Vec3::ZERO),
+            "a cloud with no sun in it was given one"
+        );
+        assert!(
+            !its_own_light(Vec3::Y),
+            "a cloud with a sun in it was taken for a glow"
+        );
+    }
+
+    /// Spec 0157: and both passes walk every one of them, not the first.
+    #[test]
+    fn both_passes_are_told_every_cloud() {
+        let body = crate::renderer::CLOUD_BODY;
+
+        assert!(
+            body.contains("clouds: array<CloudOne, 4>"),
+            "the walk does not carry a frame's clouds"
+        );
+        assert_eq!(
+            crate::renderer::scene::MOST_CLOUDS,
+            4,
+            "the shader's array and the scene's cap have come apart"
+        );
+        assert!(
+            body.contains("const CLOUDS: i32 = 4;"),
+            "the shader's own count does not match its array"
+        );
+        assert!(
+            body.contains(&format!("const FADES_OVER: f32 = {};", FADES_OVER)),
+            "the shader fades a disc at a different place from this module"
+        );
+
+        for which in [
+            crate::renderer::cloud_source(8).to_string(),
+            crate::renderer::trace_source(),
+        ] {
+            assert!(
+                which.contains("for (var n = 0; n < many; n = n + 1)"),
+                "a pass walks one cloud rather than every one of them"
+            );
+        }
+    }
+
     #[test]
     fn both_passes_are_told_the_same_cloud() {
         let body = crate::renderer::CLOUD_BODY;
