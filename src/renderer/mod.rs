@@ -1946,6 +1946,93 @@ impl Renderer {
     /// And the one to bind for that set: the set's own if it was asked for,
     /// and the texture's own, which carries the flat bump and the plain
     /// mask, if not.
+    /// Draw one run's batches, a layer at a time, into a pass that is
+    /// already set up. Spec 0146's rungs and spec 0158's second pass.
+    ///
+    /// **Lifted out so that one rung can be drawn later than the rest.**
+    /// A cloud used to be a mesh, so [`OVER_ALL`] put the bridge over it
+    /// by being the last rung of this loop. A body of air is a pass after
+    /// every mesh, and no rung of a loop that runs before it can be over
+    /// it, which is the game's own fix going quietly out from under it.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_a_run(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[crate::renderer::scene::Batch],
+        pipelines: (
+            &wgpu::RenderPipeline,
+            &wgpu::RenderPipeline,
+            &wgpu::RenderPipeline,
+            &wgpu::RenderPipeline,
+        ),
+        overs: std::ops::Range<u8>,
+        set: &mut *const wgpu::RenderPipeline,
+        counted: &mut Counted,
+    ) {
+        let (pipeline, for_water, for_sky, for_airless) = pipelines;
+
+        for over in overs {
+            for batch in batches.iter() {
+                let (mesh_id, first, count) = (&batch.mesh, &batch.first, &batch.count);
+                let mesh = &self.meshes[mesh_id.0];
+                if mesh.index_count == 0 || mesh.over != over {
+                    continue;
+                }
+
+                // set when it changes rather than once before the loop,
+                // because which one this batch wants is the mesh's own
+                // answer.
+                //
+                // The sky first, per spec 0086. The backdrop is opaque and
+                // reaches this through the first run; a cloud deck is
+                // see-through and reaches it through the other two, and
+                // `for_sky` is whichever of the three states this run is
+                // drawn on. Spec 0099.
+                let wanted: &wgpu::RenderPipeline = if mesh.sky {
+                    for_sky
+                } else if mesh.water {
+                    for_water
+                } else if mesh.airless {
+                    // spec 0141, and after the other two because a sky and
+                    // a body of water are each already outside this
+                    // question: one is the thing behind everything and the
+                    // other is a surface you stand over.
+                    for_airless
+                } else {
+                    pipeline
+                };
+                let at: *const wgpu::RenderPipeline = wanted;
+                if at != *set {
+                    pass.set_pipeline(wanted);
+                    *set = at;
+                }
+                pass.set_bind_group(
+                    1,
+                    self.surface_group(batch.texture, batch.bump, batch.mask),
+                    &[],
+                );
+                pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+                pass.set_bind_group(3, &self.scene_depth_bind_group, &[]);
+                as_it_stands(
+                    pass,
+                    batch,
+                    &self.camera_bind_group,
+                    self.standing_stride,
+                    &self.instance_buffer,
+                    &self.kept_buffer,
+                );
+                pass.set_vertex_buffer(0, self.pool_vertices.slice(..));
+                pass.set_index_buffer(self.pool_indices.slice(..), wgpu::IndexFormat::Uint32);
+                counted.saw(mesh.index_count, *count);
+                pass.draw_indexed(
+                    mesh.first_index..(mesh.first_index + mesh.index_count),
+                    mesh.first_vertex as i32,
+                    *first..(*first + *count),
+                );
+            }
+        }
+    }
+
     fn surface_group(
         &self,
         texture: TextureId,
@@ -4445,70 +4532,14 @@ impl Renderer {
                     // it: the depth buffer orders that pass whatever order it
                     // is drawn in, and what it costs there is three more
                     // walks of the list that match nothing.
-                    for over in 0..=OVER_ALL {
-                        for batch in batches.iter() {
-                            let (mesh_id, first, count) = (&batch.mesh, &batch.first, &batch.count);
-                            let mesh = &self.meshes[mesh_id.0];
-                            if mesh.index_count == 0 || mesh.over != over {
-                                continue;
-                            }
-
-                            // set when it changes rather than once before the
-                            // loop, because which one this batch wants is the
-                            // mesh's own answer.
-                            //
-                            // The sky first, per spec 0086. The backdrop is
-                            // opaque and reaches this through the first run; a
-                            // cloud deck is see-through and reaches it through
-                            // the other two, and `for_sky` is whichever of the
-                            // three states this run is drawn on. Spec 0099.
-                            let wanted: &wgpu::RenderPipeline = if mesh.sky {
-                                for_sky
-                            } else if mesh.water {
-                                for_water
-                            } else if mesh.airless {
-                                // spec 0141, and after the other two
-                                // because a sky and a body of water are
-                                // each already outside this question: one
-                                // is the thing behind everything and the
-                                // other is a surface you stand over.
-                                for_airless
-                            } else {
-                                pipeline
-                            };
-                            let at: *const wgpu::RenderPipeline = wanted;
-                            if at != set {
-                                mesh_pass.set_pipeline(wanted);
-                                set = at;
-                            }
-                            mesh_pass.set_bind_group(
-                                1,
-                                self.surface_group(batch.texture, batch.bump, batch.mask),
-                                &[],
-                            );
-                            mesh_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
-                            mesh_pass.set_bind_group(3, &self.scene_depth_bind_group, &[]);
-                            as_it_stands(
-                                &mut mesh_pass,
-                                batch,
-                                &self.camera_bind_group,
-                                self.standing_stride,
-                                &self.instance_buffer,
-                                &self.kept_buffer,
-                            );
-                            mesh_pass.set_vertex_buffer(0, self.pool_vertices.slice(..));
-                            mesh_pass.set_index_buffer(
-                                self.pool_indices.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
-                            counted.saw(mesh.index_count, *count);
-                            mesh_pass.draw_indexed(
-                                mesh.first_index..(mesh.first_index + mesh.index_count),
-                                mesh.first_vertex as i32,
-                                *first..(*first + *count),
-                            );
-                        }
-                    }
+                    self.draw_a_run(
+                        &mut mesh_pass,
+                        batches,
+                        (pipeline, for_water, for_sky, for_airless),
+                        0..OVER_ALL,
+                        &mut set,
+                        &mut counted,
+                    );
                 }
             }
 
@@ -4804,6 +4835,99 @@ impl Renderer {
                 cloud_pass.set_pipeline(&self.cloud_pipeline);
                 cloud_pass.set_bind_group(0, &group, &[]);
                 cloud_pass.draw(0..3, 0..1);
+            }
+        }
+
+        // **And [`OVER_ALL`] after the cloud, which is what it means.**
+        // Spec 0158. Spec 0146 put the rung at the top of the mesh pass
+        // and xanadu used it to lift Bifrost's deck clear of the sky's
+        // painted shells, which worked for as long as a cloud was a mesh.
+        // A body of air is a pass over the whole frame, so the top rung of
+        // an earlier pass is under it: Jake, looking up the arc through
+        // the weather, *the rainbow seems invisible, or drowned out by the
+        // clouds.*
+        //
+        // **What it costs is written down already**, in the game's own
+        // spec for the bridge over the sky:
+        // cloud between you and the far end of the arc no longer covers
+        // it. Nothing here makes that worse, since what is drawn last was
+        // drawn last before as well.
+        if drawn.anything {
+            let runs = [
+                (
+                    &self.mesh_pipeline,
+                    &self.mesh_pipeline,
+                    &self.sky_pipeline,
+                    &self.airless_pipeline,
+                    &drawn.picture().opaque,
+                ),
+                (
+                    &self.translucent_pipelines[0],
+                    &self.water_pipelines[0],
+                    &self.sky_translucent_pipelines[0],
+                    &self.airless_translucent_pipelines[0],
+                    &drawn.picture().translucent,
+                ),
+                (
+                    &self.translucent_pipelines[1],
+                    &self.water_pipelines[1],
+                    &self.sky_translucent_pipelines[1],
+                    &self.airless_translucent_pipelines[1],
+                    &drawn.picture().translucent,
+                ),
+            ];
+            let any = runs.iter().any(|(_, _, _, _, batches)| {
+                batches
+                    .iter()
+                    .any(|batch| self.meshes[batch.mesh.0].over == OVER_ALL)
+            });
+
+            if any {
+                let (into, onto) = match &self.colour {
+                    Some(many) => (many, Some(view)),
+                    None => (view, None),
+                };
+                let mut over_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Over The Cloud Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: into,
+                        depth_slice: None,
+                        resolve_target: onto,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    // read only, the same way the mesh pass has it: the
+                    // prepass settled the depth and this pass samples the
+                    // same texture
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth.view,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: timing_writes(&mut self.timing, crate::cost::OVER_CLOUD),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                over_pass.set_bind_group(0, &self.camera_bind_group, &[0]);
+
+                for (pipeline, for_water, for_sky, for_airless, batches) in runs {
+                    if batches.is_empty() {
+                        continue;
+                    }
+                    let mut set = std::ptr::null();
+
+                    self.draw_a_run(
+                        &mut over_pass,
+                        batches,
+                        (pipeline, for_water, for_sky, for_airless),
+                        OVER_ALL..(OVER_ALL + 1),
+                        &mut set,
+                        &mut counted,
+                    );
+                }
             }
         }
 
@@ -10293,6 +10417,43 @@ mod asked {
     ///
     /// It only happened while nobody was looking at the window, which is why a
     /// test is the only thing that can hold it: there is no screenshot of this.
+    /// The top rung is drawn after the cloud, which is what it means.
+    ///
+    /// **Read off the source, because no test here may open a device.**
+    /// What this holds is the order of the two passes and that the mesh
+    /// pass stops short of the rung, which is the whole of spec 0158: a
+    /// rung drawn before a full-frame pass cannot be over it, however
+    /// high the rung.
+    #[test]
+    fn the_top_rung_is_drawn_after_the_cloud() {
+        let body = include_str!("mod.rs");
+        let cloud = body
+            .find("label: Some(\"Cloud Pass\")")
+            .expect("the cloud pass has been renamed");
+        let over = body
+            .find("label: Some(\"Over The Cloud Pass\")")
+            .expect("the pass that draws the top rung has been renamed");
+
+        assert!(
+            cloud < over,
+            "the top rung is drawn at {} and the cloud at {}, so the cloud is painted over it",
+            over,
+            cloud
+        );
+        // asked of the naming rather than of the two numbers, which
+        // clippy will not let a bare assertion compare: a slot with no
+        // name of its own is a slot the readout folds into another pass.
+        assert_eq!(
+            crate::cost::pass_name(crate::cost::OVER_CLOUD),
+            "over the cloud"
+        );
+        assert_ne!(
+            crate::cost::pass_name(crate::cost::OVER_CLOUD),
+            crate::cost::pass_name(crate::cost::CLOUD),
+            "the top rung is timed as part of the cloud pass"
+        );
+    }
+
     #[test]
     fn a_frame_that_draws_nothing_still_flushes() {
         for got in no_frame() {

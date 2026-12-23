@@ -58,8 +58,10 @@ pub const LENS: usize = GLASS + 1;
 /// Spec 0155's weather, which is the last thing to write colour in the
 /// world and so the last slot here.
 pub const CLOUD: usize = LENS + 1;
+/// and the rung that is over even the cloud, per spec 0158
+pub const OVER_CLOUD: usize = CLOUD + 1;
 
-pub const PASSES: usize = CLOUD + 1;
+pub const PASSES: usize = OVER_CLOUD + 1;
 
 /// What each pass is called, for a readout and for a sweep's columns.
 pub fn pass_name(slot: usize) -> &'static str {
@@ -73,6 +75,7 @@ pub fn pass_name(slot: usize) -> &'static str {
         GLASS => "glass",
         LENS => "lens",
         CLOUD => "cloud",
+        OVER_CLOUD => "over the cloud",
         _ if slot >= FIRST_LAMP_FACE => "lamps",
         _ => "spots",
     }
