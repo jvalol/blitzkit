@@ -1616,6 +1616,52 @@ fn wanted(window: &Window) -> winit::dpi::PhysicalSize<u32> {
 /// wanted it again for text and quads. `Window::scale_factor` on this target
 /// is that call and nothing else, so one of them is the number and the other
 /// was a second account of it.
+/// The most pixels the engine will draw into in a browser. Spec 0165.
+///
+/// **A budget in pixels rather than a cap on the ratio**, because what
+/// costs is the pixels and a ratio only says how many there are on one
+/// particular screen. Bounded this way the page runs at one speed on a
+/// retina laptop, a phone and a four thousand pixel monitor, instead of
+/// at whatever each of them happens to multiply the window by.
+///
+/// **Two million, which is a 1920 by 1080 screen's worth.** Measured on
+/// xanadu.jva.lol in Chrome on an M5 MacBook Pro, which lays the window
+/// out at 1728 by 969 and draws it at a ratio of two: the frame ran 66
+/// milliseconds at the full 6.7 million pixels, 41 at 3.3 million and
+/// 33.3 at 1.7, which is where something other than pixels becomes the
+/// limit. The budget sits just past that knee, so a retina screen gets
+/// what sharpness is going for the frame it can afford: 15 frames a
+/// second became 30.
+pub const MOST_PIXELS: u32 = 2_000_000;
+
+/// The size to draw a canvas of this laid-out size at, under a budget.
+///
+/// Kept whole, so the picture has the shape of the box it is stretched
+/// over: both sides come down by the same amount.
+#[cfg(any(target_arch = "wasm32", test))]
+fn within(css: (i32, i32), ratio: f64, most: u32) -> winit::dpi::PhysicalSize<u32> {
+    let want = (css.0.max(0) as f64 * ratio, css.1.max(0) as f64 * ratio);
+    let pixels = want.0 * want.1;
+    let shrink = match pixels > most as f64 {
+        true => (most as f64 / pixels).sqrt(),
+        false => 1.0,
+    };
+    // **Rounded down where it is cut back and to the nearest where it is
+    // not.** A budget rounded up is not a budget: 1728 by 969 at a ratio
+    // of two came back four hundred pixels over it.
+    let across = |one: f64| {
+        let one = one * shrink;
+
+        (match shrink < 1.0 {
+            true => one.floor(),
+            false => one.round(),
+        } as u32)
+            .max(1)
+    };
+
+    winit::dpi::PhysicalSize::new(across(want.0), across(want.1))
+}
+
 #[cfg(target_arch = "wasm32")]
 fn wanted(window: &Window) -> winit::dpi::PhysicalSize<u32> {
     use winit::platform::web::WindowExtWebSys;
@@ -1624,11 +1670,27 @@ fn wanted(window: &Window) -> winit::dpi::PhysicalSize<u32> {
 
     match window.canvas() {
         Some(canvas) => {
-            let across = |css: i32| ((css as f64 * ratio).round() as u32).max(1);
+            // **What winit wrote on the canvas comes off before it is
+            // measured.** Spec 0165. Having been handed a size, winit
+            // writes that size back as the canvas's own inline style,
+            // divided by the ratio. While the engine asked for exactly
+            // the laid-out size times the ratio that is a fixed point
+            // and nobody noticed; hand back anything smaller and the
+            // canvas is laid out smaller next frame, which asks for
+            // smaller again. Capped at the ratio alone, a canvas 1024
+            // across halved every frame down to two pixels.
+            //
+            // Taken off, the page's own stylesheet decides how big the
+            // canvas is, which is the only answer that does not depend
+            // on how many pixels the engine chose to draw.
+            let style = canvas.style();
+            let _ = style.remove_property("width");
+            let _ = style.remove_property("height");
 
-            winit::dpi::PhysicalSize::new(
-                across(canvas.client_width()),
-                across(canvas.client_height()),
+            within(
+                (canvas.client_width(), canvas.client_height()),
+                ratio,
+                MOST_PIXELS,
             )
         }
         None => window.inner_size(),
@@ -2246,6 +2308,77 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::{within, MOST_PIXELS};
+
+    /// Spec 0165: a canvas the budget can afford is drawn at the screen's
+    /// own ratio, every pixel of it.
+    #[test]
+    fn a_canvas_within_the_budget_keeps_its_ratio() {
+        let small = within((640, 360), 2.0, MOST_PIXELS);
+
+        assert_eq!(
+            (small.width, small.height),
+            (1280, 720),
+            "a canvas well inside the budget was not drawn at the ratio"
+        );
+
+        // and one just inside it, which is where an off-by-one would show
+        let edge = within((1000, 500), 2.0, 4_000_000);
+
+        assert_eq!(
+            (edge.width, edge.height),
+            (2000, 1000),
+            "the edge of the budget"
+        );
+    }
+
+    /// Spec 0165: a canvas past it is brought back to it, whole.
+    #[test]
+    fn a_canvas_past_the_budget_is_brought_back_to_it() {
+        let big = within((1728, 969), 2.0, MOST_PIXELS);
+        let pixels = big.width as u64 * big.height as u64;
+
+        assert!(
+            pixels <= MOST_PIXELS as u64,
+            "a retina window came to {} pixels against a budget of {}",
+            pixels,
+            MOST_PIXELS
+        );
+        assert!(
+            pixels as f64 > MOST_PIXELS as f64 * 0.98,
+            "a retina window came to {} pixels and gave up sharpness it \
+             could have had",
+            pixels
+        );
+
+        let was = 1728.0 / 969.0;
+        let now = big.width as f64 / big.height as f64;
+
+        assert!(
+            (now - was).abs() < 0.01,
+            "the canvas is {} wide against {}, so the picture is stretched",
+            now,
+            was
+        );
+    }
+
+    /// Spec 0165: and it never comes back as nothing, whatever it is
+    /// handed.
+    #[test]
+    fn a_canvas_is_never_drawn_at_no_pixels() {
+        for css in [(0, 0), (-1, -1), (1, 1), (1, 100_000)] {
+            let out = within(css, 2.0, MOST_PIXELS);
+
+            assert!(
+                out.width >= 1 && out.height >= 1,
+                "a canvas of {:?} came back as {} by {}",
+                css,
+                out.width,
+                out.height
+            );
+        }
+    }
+
     fn said(args: &[&str]) -> impl Iterator<Item = String> + use<> {
         args.iter()
             .map(|one| one.to_string())
