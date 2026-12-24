@@ -81,20 +81,20 @@
     // nobody can move.
     if (window.matchMedia
       && window.matchMedia('(pointer: coarse) and (hover: none)').matches) {
-      say({{ .Params.needs_keyboard | jsonify }});
+      say({{ .Params.needs_keyboard }});
       return;
     }
 
     // No WebGPU is nothing to draw with and no fallback coming: the renderer
     // wants multisampled depth, which WebGL2 has no answer for (spec 0053).
     if (!navigator.gpu) {
-      say({{ .Params.no_webgpu | jsonify }});
+      say({{ .Params.no_webgpu }});
       return;
     }
 
     button.addEventListener('click', function () {
       button.disabled = true;
-      button.textContent = {{ .Params.loading | jsonify }};
+      button.textContent = {{ .Params.loading }};
 
       // winit takes the canvas marked data-blitzkit (src/lib.rs:655), and the
       // mark comes off once the building has it, the way the docs loader does
