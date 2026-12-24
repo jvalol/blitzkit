@@ -1376,14 +1376,7 @@ impl Renderer {
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        // the depth it reads is the one the world is drawn
-                        // into, so when that is multisampled this is too, and
-                        // the march in spec 0029 loads one sample of it
-                        multisampled: samples > 1,
-                    },
+                    ty: depth::bound_as(samples),
                     count: None,
                 }],
             });
@@ -1653,10 +1646,10 @@ impl Renderer {
             dimension: Some(wgpu::TextureViewDimension::D3),
             ..Default::default()
         });
-        let cloud_layout = create_cloud_layout(&device);
+        let cloud_layout = create_cloud_layout(&device, samples);
         let cloud_pipeline = create_cloud_pipeline(&device, drawn, &cloud_layout, samples);
         let cloud_small = marched_small(&device, config.width, config.height, drawn);
-        let laid_layout = create_laid_layout(&device);
+        let laid_layout = create_laid_layout(&device, samples);
         let laid_pipeline = create_laid_pipeline(&device, drawn, &laid_layout, samples);
         let cloud_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Cloud"),
@@ -7349,7 +7342,7 @@ pub const CLOUD_LAID: &str = include_str!("../../res/shaders/cloud_laid.wgsl");
 
 /// What the cloud pass binds: its own uniform, the field, how the field is
 /// read, and the depth the scene left behind.
-fn create_cloud_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+fn create_cloud_layout(device: &wgpu::Device, samples: u32) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Cloud Bind Group Layout"),
         entries: &[
@@ -7382,11 +7375,7 @@ fn create_cloud_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             wgpu::BindGroupLayoutEntry {
                 binding: 3,
                 visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: true,
-                },
+                ty: depth::bound_as(samples),
                 count: None,
             },
         ],
@@ -7455,7 +7444,7 @@ fn create_cloud_pipeline(
 /// What spec 0164's laying binds: the march's picture, the frame's depth,
 /// and the front of the cloud's uniform, which is the matrix that turns a
 /// pixel and a depth into a distance.
-fn create_laid_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+fn create_laid_layout(device: &wgpu::Device, samples: u32) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Cloud Laid Bind Group Layout"),
         entries: &[
@@ -7472,11 +7461,7 @@ fn create_laid_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
                 visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: true,
-                },
+                ty: depth::bound_as(samples),
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {

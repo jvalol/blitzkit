@@ -65,6 +65,31 @@ pub fn samples(
         .unwrap_or(1)
 }
 
+/// How the depth the world was drawn into is bound for a shader to read.
+///
+/// **One account of it, because three pipelines read that depth and the
+/// shader each of them is built from switches on the same count.** The
+/// mesh pass asked `samples > 1` here and the two cloud passes said `true`
+/// outright, so on a device that gives one sample every cloud pipeline was
+/// built against a layout its own shader disagreed with. In a browser that
+/// is a black canvas and nothing in the console; the field, the plate and
+/// the help text all fail to draw, with no error anybody sees. Found by
+/// hand on 2026-12-24, by capping the count to measure what multisampling
+/// costs in a browser.
+///
+/// That is the path a visitor gets whose device will not give four, which
+/// is the whole of what spec 0052's ladder is for.
+pub fn bound_as(samples: u32) -> wgpu::BindingType {
+    wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Depth,
+        view_dimension: wgpu::TextureViewDimension::D2,
+        // the depth it reads is the one the world is drawn into, so when
+        // that is multisampled this is too, and the march in spec 0029
+        // loads one sample of it
+        multisampled: samples > 1,
+    }
+}
+
 /// The depth buffer is the size of the surface, and is rebuilt whenever that
 /// changes. A stale one would test this frame's fragments against last size's
 /// depths.
@@ -648,6 +673,58 @@ mod shader {
             "_multisampled".len(),
             "the two shaders differ by more than the depth type"
         );
+    }
+
+    /// Spec 0052: and every shader that reads that depth agrees with the
+    /// way it is bound, at every count on the ladder.
+    ///
+    /// **The guard the two above could not give.** Both of them hold a
+    /// shader against itself, and a shader is only half of a pipeline: the
+    /// cloud passes bound the depth as multisampled whatever the count
+    /// was, so at one sample each of them was built from a shader asking
+    /// for a plain depth texture against a layout promising a multisampled
+    /// one. Nothing here knew, because nothing here compared the two.
+    #[test]
+    fn every_shader_that_reads_the_depth_agrees_with_how_it_is_bound() {
+        for count in super::SAMPLES {
+            let bound = matches!(
+                super::bound_as(count),
+                wgpu::BindingType::Texture {
+                    multisampled: true,
+                    ..
+                }
+            );
+
+            assert_eq!(
+                bound,
+                count > 1,
+                "{} samples a pixel is bound as multisampled: {}",
+                count,
+                bound
+            );
+
+            for (what, source) in [
+                ("mesh", crate::renderer::mesh_source(count)),
+                (
+                    "cloud",
+                    crate::renderer::cloud_source(count, crate::renderer::cloud::MARCH_BY),
+                ),
+                (
+                    "laid",
+                    crate::renderer::laid_source(count, crate::renderer::cloud::MARCH_BY),
+                ),
+            ] {
+                assert_eq!(
+                    source.contains("texture_depth_multisampled_2d"),
+                    bound,
+                    "at {} samples the {} shader and the layout it is built \
+                     against disagree about the depth, so the pipeline will \
+                     not build and nothing is drawn",
+                    count,
+                    what
+                );
+            }
+        }
     }
 
     /// Spec 0155's pass reads the same depth and had to make the same
