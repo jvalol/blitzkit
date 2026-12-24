@@ -23,8 +23,9 @@ One has three lifts to take a tile out and set it down anywhere. If that's not e
 
 ## xanadu
 
-An arcade with games built on this engine, and a solar system
-behind one of its walls.
+A world you walk, with a cabinet for every game built on this engine, an
+unfinished rainbow bridge you finish yourself, and a solar system behind one
+of its walls.
 
 [Walk round it in a browser]({{< relref "xanadu" >}}).
 
