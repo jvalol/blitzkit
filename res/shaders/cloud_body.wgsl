@@ -29,8 +29,9 @@ struct CloudOne {
     // xyz which way its own axis runs from the shell's middle, w how far
     // from that axis it holds, nought for everywhere
     toward: vec4<f32>,
-    // x how far the band's floor climbs by the edge of that reach, yzw
-    // spare
+    // x how far the band's floor climbs by the edge of that reach, y how
+    // much of its height it takes to come up off its floor and z how much
+    // is spent thinning out under its ceiling (spec 0162), w spare
     banks: vec4<f32>,
 };
 
@@ -44,9 +45,18 @@ struct Cloud {
     clouds: array<CloudOne, 4>,
 };
 
-// How far apart two samples down a ray stand, and the bounds on how many
-// of them there are. Said once in `renderer::cloud` and again here.
+// How far apart two samples down a ray stand for a field laid at the
+// scale that number was chosen against, that scale, and the bounds on how
+// many samples a ray may have. Said once in `renderer::cloud` and again
+// here.
+//
+// Spec 0163: the stride is the old one scaled by how much wider the field
+// is, because a field stretched wider holds bigger cloud and nothing
+// finer. Written as a multiply rather than as samples a turn so that a
+// field still laid at `CHOSEN_AT` is walked at exactly `APART` and every
+// sky drawn before that spec is drawn the same after it.
 const APART: f32 = 24.0;
+const CHOSEN_AT: f32 = 1100.0;
 const FEWEST: i32 = 24;
 const MOST: i32 = 192;
 // and the walk toward the sun
@@ -135,7 +145,11 @@ fn thick_at(p: vec3<f32>, n: i32) -> f32 {
     // middle, drawn out and thin near the ceiling: one band of air holding
     // every kind of cloud, which is why a game hands over one shell rather
     // than three.
-    let band = clamp(high / 0.18, 0.0, 1.0) * clamp((1.0 - high) / 0.42, 0.0, 1.0);
+    // **The two shares are the cloud's own**, per spec 0162, where they
+    // were written here for every sky there is: a sheet and a thunderhead
+    // stand differently in their bands. `renderer::cloud::banded` is the
+    // same expression, and is the half a test can hold.
+    let band = clamp(high / one.banks.y, 0.0, 1.0) * clamp((1.0 - high) / one.banks.z, 0.0, 1.0);
     let across = max(one.sunlit.w, 1.0);
     // the field is read in the world, so the eye comes back on here and
     // weather does not slide about as you walk
@@ -276,6 +290,13 @@ fn cloud_along(start: vec3<f32>, way: vec3<f32>, reaches: f32) -> vec4<f32> {
 
     var began = 1.0e30;
     var ends = -1.0e30;
+    // **The finest weather among the clouds this ray meets**, per spec
+    // 0163. A cloud with a reach is a local thing standing in somebody
+    // else's sky, and it does not set the pace of the whole march:
+    // Valhalla's gold is laid at 520 metres a turn against the weather's
+    // 1,100, and letting it in had the entire sky walked at half the
+    // stride it wanted from anywhere that cloud was in frame.
+    var across = 0.0;
 
     for (var n = 0; n < many; n = n + 1) {
         let met = walk_of(start, way, n);
@@ -283,6 +304,9 @@ fn cloud_along(start: vec3<f32>, way: vec3<f32>, reaches: f32) -> vec4<f32> {
         if met.found {
             began = min(began, met.near);
             ends = max(ends, met.far);
+            if cloud.clouds[n].toward.w <= 0.0 {
+                across = min(across, max(cloud.clouds[n].sunlit.w, 1.0));
+            }
         }
     }
 
@@ -293,7 +317,13 @@ fn cloud_along(start: vec3<f32>, way: vec3<f32>, reaches: f32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
 
-    let steps = clamp(i32(ceil((ends - began) / APART)), FEWEST, MOST);
+    // and the old stride where a frame holds no weather at all
+    if across <= 0.0 {
+        across = CHOSEN_AT;
+    }
+
+    let apart = max(APART * (across / CHOSEN_AT), 1.0);
+    let steps = clamp(i32(ceil((ends - began) / apart)), FEWEST, MOST);
     let step = (ends - began) / f32(steps);
     // **Each ray starts a different fraction of a step in.** Every ray
     // starting at the same place puts all their samples on the same

@@ -15,6 +15,53 @@ use glam::Vec3;
 /// the ray is asked and the count follows from it.
 pub const APART: f32 = 24.0;
 
+/// The field's turn [`APART`] was chosen against, which was the only
+/// scale there was when it was picked.
+pub const CHOSEN_AT: f32 = 1_100.0;
+
+/// How far apart two samples stand, for a field laid this wide.
+///
+/// **A share of the field's own turn and not a distance.** Nothing in a
+/// field stretched three times wider has anything three times finer in
+/// it, so walking it at the same stride is three times the march for the
+/// same picture.
+///
+/// **A multiply by how much wider it is, and not a division into samples
+/// a turn**, which is the same number and is not the same arithmetic: a
+/// field still laid at [`CHOSEN_AT`] has to come back at exactly
+/// [`APART`], and 1,100 over 45.83 is 24.000002. That is a step count one
+/// out wherever a ray's length lands on a boundary, which moved a tenth
+/// of the fair sky's pixels for nothing.
+pub fn apart_for(across: f32) -> f32 {
+    (APART * (across / CHOSEN_AT)).max(1.0)
+}
+
+/// The stride for a frame's clouds taken together, each given as how wide
+/// its field is laid and how far it reaches.
+///
+/// **A cloud with a reach does not set the pace.** One ray has one
+/// stride, and a cloud that holds only within its own disc is a local
+/// thing standing in somebody else's sky: Valhalla's gold is laid at 520
+/// metres a turn against the weather's 1,100, and letting it in had the
+/// whole sky walked at half the stride it wanted from anywhere that cloud
+/// was in frame. It is walked at the weather's stride, which is the one
+/// it was walked at before any of this.
+pub fn pace_of(clouds: &[(f32, f32)]) -> f32 {
+    let finest = clouds
+        .iter()
+        .filter(|(_, reach)| *reach <= 0.0)
+        .map(|(across, _)| *across)
+        .fold(f32::INFINITY, f32::min);
+
+    // and the old stride where a frame holds no weather at all, which is
+    // where it has always been
+    apart_for(if finest.is_finite() {
+        finest
+    } else {
+        CHOSEN_AT
+    })
+}
+
 /// The fewest samples a ray that meets the shell at all is walked with.
 pub const FEWEST: u32 = 24;
 
@@ -42,9 +89,15 @@ impl Walk {
         (self.to - self.from).max(0.0)
     }
 
-    /// How many samples that length is worth.
+    /// How many samples that length is worth, for a field laid this wide.
+    pub fn steps_across(&self, across: f32) -> u32 {
+        ((self.long() / apart_for(across)).ceil() as u32).clamp(FEWEST, MOST)
+    }
+
+    /// And at the scale [`APART`] was chosen against, which is what the
+    /// march's own tests ask about.
     pub fn steps(&self) -> u32 {
-        ((self.long() / APART).ceil() as u32).clamp(FEWEST, MOST)
+        self.steps_across(CHOSEN_AT)
     }
 }
 
@@ -170,6 +223,38 @@ pub fn walk(from: Vec3, way: Vec3, at: Vec3, floor: f32, ceiling: f32) -> Option
     })
 }
 
+/// How much of its band a cloud stands in, a share of the way up it.
+///
+/// Nothing at the floor, up over `rises`, holding, and thinning out over
+/// the last `thins`. Spec 0162: the two shares are the cloud's own, where
+/// they were one profile written into the shader for every sky there is.
+///
+/// **Neither may be nought**, since the band divides by both. A cloud
+/// asking for a hard edge gets the least share the march can tell apart
+/// rather than the whole shell, which is what dividing by nought would
+/// hand it.
+pub fn banded(high: f32, rises: f32, thins: f32) -> f32 {
+    if !(0.0..=1.0).contains(&high) {
+        return 0.0;
+    }
+
+    let up = (high / rises.max(LEAST_BAND)).clamp(0.0, 1.0);
+    let down = ((1.0 - high) / thins.max(LEAST_BAND)).clamp(0.0, 1.0);
+
+    up * down
+}
+
+/// The least share of a band either end may be given.
+///
+/// A march of a few hundred steps cannot tell a thousandth of a shell
+/// from nothing, and this is what a nought is read as.
+pub const LEAST_BAND: f32 = 0.001;
+
+/// What a sheet stands in, which is what every cloud stood in before spec
+/// 0162 and what the engine's own example still asks for.
+pub const SHEET_RISES: f32 = 0.18;
+pub const SHEET_THINS: f32 = 0.42;
+
 /// Where a ray meets a sphere, nearest first. Both may be behind the eye.
 fn meets(from: Vec3, way: Vec3, at: Vec3, radius: f32) -> Option<(f32, f32)> {
     if radius <= 0.0 {
@@ -197,6 +282,170 @@ mod tests {
     const AT: Vec3 = Vec3::ZERO;
     const FLOOR: f32 = 1000.0;
     const CEILING: f32 = 1400.0;
+
+    /// Spec 0163: the stride is a share of the field's own turn, and at
+    /// the scale the old flat number was chosen against it is that number.
+    #[test]
+    fn the_stride_at_the_old_scale_is_the_old_stride() {
+        let was = apart_for(CHOSEN_AT);
+
+        assert_eq!(
+            was, APART,
+            "the stride at the scale it was chosen against is not that stride"
+        );
+        assert!(
+            (was - APART).abs() < 0.1,
+            "the stride at the old scale is {} and not {}",
+            was,
+            APART
+        );
+    }
+
+    /// Spec 0163, which is the whole point: a wider field is bigger cloud
+    /// and not finer cloud.
+    #[test]
+    fn a_wider_field_is_walked_in_fewer_steps() {
+        let walk = Walk {
+            from: 0.0,
+            to: 2_000.0,
+        };
+        let near = walk.steps_across(1_100.0);
+        let wide = walk.steps_across(3_400.0);
+
+        assert!(
+            near > wide * 2,
+            "a field three times wider took {} steps against {}",
+            wide,
+            near
+        );
+    }
+
+    /// Spec 0163: and the count is still held between its two bounds.
+    #[test]
+    fn the_steps_are_still_bounded() {
+        let hair = Walk { from: 0.0, to: 0.5 };
+        let far = Walk {
+            from: 0.0,
+            to: 400_000.0,
+        };
+
+        assert_eq!(
+            hair.steps_across(1_100.0),
+            FEWEST,
+            "a ray that barely meets the shell is walked fewer than the fewest"
+        );
+        assert_eq!(
+            far.steps_across(1_100.0),
+            MOST,
+            "a ray the length of the world is not capped"
+        );
+        // and a field laid at nothing does not divide by it
+        assert!(
+            apart_for(0.0) >= 1.0,
+            "a field of no width gives a stride of {}",
+            apart_for(0.0)
+        );
+    }
+
+    /// Spec 0163: several clouds at once are walked by the finest weather
+    /// among them, and a cloud with a reach is not weather.
+    #[test]
+    fn the_finest_field_sets_the_stride() {
+        // two skies at once, which cannot happen and says which way the
+        // rule runs
+        assert_eq!(
+            pace_of(&[(3_400.0, 0.0), (1_100.0, 0.0)]),
+            apart_for(1_100.0),
+            "the wider of two skies set the stride"
+        );
+        // a storm with Valhalla's gold in it, which is the case that
+        // asked for this: the gold's 520 is finer than the storm's field
+        // and does not drag the march down to it
+        assert_eq!(
+            pace_of(&[(3_400.0, 0.0), (520.0, 300.0)]),
+            apart_for(3_400.0),
+            "a cloud with a reach set the pace of the whole sky"
+        );
+        // and nothing but local clouds leaves the stride where it has
+        // always been
+        assert_eq!(
+            pace_of(&[(520.0, 300.0)]),
+            APART,
+            "a frame of local clouds moved the stride off its old number"
+        );
+        assert_eq!(pace_of(&[]), APART, "an empty frame moved the stride");
+    }
+
+    /// Spec 0162: the band is the cloud's own shape in its band of air.
+    #[test]
+    fn a_band_is_nothing_at_its_own_edges() {
+        let (rises, thins) = (SHEET_RISES, SHEET_THINS);
+
+        assert_eq!(
+            banded(0.0, rises, thins),
+            0.0,
+            "there is cloud at the floor"
+        );
+        assert_eq!(
+            banded(1.0, rises, thins),
+            0.0,
+            "there is cloud at the ceiling"
+        );
+        assert_eq!(
+            banded(0.4, rises, thins),
+            1.0,
+            "the middle of a sheet is not the whole of it"
+        );
+        // and nothing outside the shell at all
+        assert_eq!(banded(-0.2, rises, thins), 0.0, "cloud under the floor");
+        assert_eq!(banded(1.4, rises, thins), 0.0, "cloud over the ceiling");
+    }
+
+    /// Spec 0162, which is the whole point of the two numbers: the same
+    /// height in the same shell is a thunderhead's weight and a sheet's
+    /// thin top.
+    #[test]
+    fn a_tall_profile_holds_where_a_sheet_thins() {
+        const HIGH: f32 = 0.8;
+
+        let sheet = banded(HIGH, SHEET_RISES, SHEET_THINS);
+        let tower = banded(HIGH, 0.05, 0.18);
+
+        assert!(
+            sheet < 0.5,
+            "a sheet has not thinned by four fifths up: {}",
+            sheet
+        );
+        assert!(
+            tower > 0.9,
+            "a thunderhead has thinned by four fifths up: {}",
+            tower
+        );
+        // and at its own base the thunderhead is the one standing up
+        assert!(
+            banded(0.1, 0.05, 0.18) > banded(0.1, SHEET_RISES, SHEET_THINS),
+            "the flat base is not the steeper of the two"
+        );
+    }
+
+    /// Spec 0162: and nought is read as the least there is rather than
+    /// dividing by it.
+    #[test]
+    fn a_profile_of_nothing_is_read_as_the_least_there_is() {
+        let hard = banded(0.5, 0.0, 0.0);
+
+        assert!(
+            hard.is_finite(),
+            "a band of nothing came back as {:?}",
+            hard
+        );
+        assert_eq!(hard, 1.0, "a hard edged band is not full in the middle");
+        assert_eq!(
+            banded(0.0, 0.0, 0.0),
+            0.0,
+            "a hard edged band still has cloud at its floor"
+        );
+    }
 
     /// Spec 0155.
     #[test]

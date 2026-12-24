@@ -2412,6 +2412,15 @@ pub struct Cloud {
     /// it takes from the sky around it.
     pub sunlit: Vec3,
     pub ambient: Vec3,
+    /// How much of its height it takes to come up off its floor, and how
+    /// much of it is spent thinning out under its ceiling. Spec 0162.
+    ///
+    /// A sheet is `cloud::SHEET_RISES` and `cloud::SHEET_THINS`, which is
+    /// what every cloud drawn before that spec stood in. A thunderhead is
+    /// nearer 0.05 and 0.18: up off a flat base almost at once and still
+    /// standing most of the way to the top.
+    pub rises: f32,
+    pub thins: f32,
 }
 
 /// A surface that bends what is behind it, traced against the boxes the
@@ -5290,6 +5299,8 @@ mod tests {
             sunward: Vec3::Y,
             sunlit: Vec3::ONE,
             ambient: Vec3::splat(0.4),
+            rises: crate::renderer::cloud::SHEET_RISES,
+            thins: crate::renderer::cloud::SHEET_THINS,
         }
     }
 

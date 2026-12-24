@@ -6115,7 +6115,7 @@ impl Renderer {
 
                     [axis.x, axis.y, axis.z, one.reach.max(0.0)]
                 },
-                banks: [one.banks, 0.0, 0.0, 0.0],
+                banks: banded_words(one),
             };
             many += 1;
         }
@@ -8036,6 +8036,24 @@ impl Frame<'_> {
 ///
 /// Its own function so the arithmetic can be tested without a device, the
 /// renderer being a thing no test here may build.
+/// The four words a cloud's `banks` is handed over as.
+///
+/// x is how far its floor climbs by the edge of its reach, per spec 0157,
+/// and y and z are spec 0162's band profile in two of the three words that
+/// were spare beside it. Neither share may be nought, since the march
+/// divides by both.
+///
+/// **A function of the cloud and nothing else**, so a test can ask what
+/// the shader will be told without a window to tell it through.
+fn banded_words(one: &crate::renderer::scene::Cloud) -> [f32; 4] {
+    [
+        one.banks,
+        one.rises.max(cloud::LEAST_BAND),
+        one.thins.max(cloud::LEAST_BAND),
+        0.0,
+    ]
+}
+
 pub fn without_the_wait(part: f32, waited: f32) -> f32 {
     (part - waited).max(0.0)
 }
@@ -10421,6 +10439,49 @@ mod uniform_tests {
 #[cfg(test)]
 mod asked {
     use super::*;
+
+    /// Spec 0162: a cloud's band profile reaches the shader, in the two
+    /// words that were spare beside how far its floor climbs.
+    #[test]
+    fn a_cloud_hands_over_its_band() {
+        let mut one = crate::renderer::scene::Cloud {
+            at: glam::Vec3::ZERO,
+            floor: 1000.0,
+            ceiling: 1400.0,
+            shape: None,
+            across: 4000.0,
+            cover: 0.5,
+            dense: 0.055,
+            drift: glam::Vec3::ZERO,
+            reach: 0.0,
+            banks: 12.0,
+            toward: glam::Vec3::Y,
+            sunward: glam::Vec3::Y,
+            sunlit: glam::Vec3::ONE,
+            ambient: glam::Vec3::splat(0.4),
+            rises: 0.05,
+            thins: 0.18,
+        };
+
+        let words = banded_words(&one);
+
+        assert_eq!(words[0], 12.0, "the bank went missing");
+        assert_eq!(words[1], 0.05, "the rise is not where the shader looks");
+        assert_eq!(words[2], 0.18, "the thinning is not where the shader looks");
+
+        // and a profile of nothing is held off nought, since the march
+        // divides by both
+        one.rises = 0.0;
+        one.thins = -1.0;
+
+        let words = banded_words(&one);
+
+        assert!(
+            words[1] >= cloud::LEAST_BAND && words[2] >= cloud::LEAST_BAND,
+            "the shader was handed {:?} to divide by",
+            words
+        );
+    }
 
     /// Spec 0155. A volume is big enough that a wrong stride draws
     /// something plausible and wrong, which is worse than nothing.
