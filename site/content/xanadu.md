@@ -1,6 +1,6 @@
 ---
 title: xanadu
-type: arcadium
+type: xanadu
 layout: single
 # Every string a reader sees is on this page, body and front matter both, so
 # the layout holds no English. Spec 0097.

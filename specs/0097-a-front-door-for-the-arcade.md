@@ -20,6 +20,16 @@ words, is "people who don't know how to run cargo, just the lay population."
 
 So: `arcadium.jva.lol`, which is a building and not a crate.
 
+**And `xanadu.jva.lol` since 2026-12-24.** The word arcadium was right on
+the day it was chosen, when the whole of this was an arcade. The arcade is
+one building in a world now, and everything else had already been renamed:
+the repo, the binary, the page's own heading. Jake, having opened the
+page: *the url is arcadium but the page says xanadu*. The old name keeps
+its alias on the Netlify site and answers 301 to the new one, everything
+under it, since a redirect can only fire on a host that still reaches us.
+The paths below read `/arcadium/` where the site now serves `/xanadu/`,
+and `layouts/arcadium/` where it reads `layouts/xanadu/`.
+
 ## Behavior
 
 ### One page, and it is the arcade
