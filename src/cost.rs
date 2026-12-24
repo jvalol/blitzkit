@@ -58,8 +58,12 @@ pub const LENS: usize = GLASS + 1;
 /// Spec 0155's weather, which is the last thing to write colour in the
 /// world and so the last slot here.
 pub const CLOUD: usize = LENS + 1;
+/// Laying spec 0164's march back over the frame, which is a pass of its
+/// own because the whole point of marching small is the trade between the
+/// two, and a trade read as one number says nothing.
+pub const LAID: usize = CLOUD + 1;
 /// and the rung that is over even the cloud, per spec 0158
-pub const OVER_CLOUD: usize = CLOUD + 1;
+pub const OVER_CLOUD: usize = LAID + 1;
 
 pub const PASSES: usize = OVER_CLOUD + 1;
 
@@ -75,6 +79,7 @@ pub fn pass_name(slot: usize) -> &'static str {
         GLASS => "glass",
         LENS => "lens",
         CLOUD => "cloud",
+        LAID => "laying the cloud",
         OVER_CLOUD => "over the cloud",
         _ if slot >= FIRST_LAMP_FACE => "lamps",
         _ => "spots",

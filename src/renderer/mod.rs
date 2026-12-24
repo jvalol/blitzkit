@@ -279,6 +279,11 @@ pub struct Renderer {
     cloud_layout: wgpu::BindGroupLayout,
     cloud_pipeline: wgpu::RenderPipeline,
     cloud_buffer: wgpu::Buffer,
+    /// Spec 0164: the picture the march runs into, a fraction of the frame,
+    /// and the pass that lays it back over the frame afterwards.
+    cloud_small: wgpu::TextureView,
+    laid_layout: wgpu::BindGroupLayout,
+    laid_pipeline: wgpu::RenderPipeline,
     /// what a tracer is handed when the scene has no cloud: one pixel of
     /// nothing, so the binding is always filled
     blank_volume: wgpu::TextureView,
@@ -1650,6 +1655,9 @@ impl Renderer {
         });
         let cloud_layout = create_cloud_layout(&device);
         let cloud_pipeline = create_cloud_pipeline(&device, drawn, &cloud_layout, samples);
+        let cloud_small = marched_small(&device, config.width, config.height, drawn);
+        let laid_layout = create_laid_layout(&device);
+        let laid_pipeline = create_laid_pipeline(&device, drawn, &laid_layout, samples);
         let cloud_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Cloud"),
             size: std::mem::size_of::<Clouded>() as u64,
@@ -1848,6 +1856,9 @@ impl Renderer {
             cloud_layout,
             cloud_pipeline,
             cloud_buffer,
+            cloud_small,
+            laid_layout,
+            laid_pipeline,
             blank_volume,
             traced_field: None,
             instance_buffer,
@@ -3569,6 +3580,12 @@ impl Renderer {
             self.drawn,
             self.depth.samples,
         );
+        self.cloud_small = marched_small(
+            &self.device,
+            self.config.width,
+            self.config.height,
+            self.drawn,
+        );
         // the old view died with the old texture, and the march reads through
         // this one
         self.scene_depth_bind_group =
@@ -4870,18 +4887,18 @@ impl Renderer {
                         },
                     ],
                 });
-                let (into, onto) = match &self.colour {
-                    Some(many) => (many, Some(view)),
-                    None => (view, None),
-                };
+                // **Into a picture of its own**, per spec 0164, a fraction
+                // of the frame each way. Cleared rather than loaded, because
+                // nothing else writes here and a ray that finds no cloud
+                // discards.
                 let mut cloud_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Cloud Pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: into,
+                        view: &self.cloud_small,
                         depth_slice: None,
-                        resolve_target: onto,
+                        resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -4896,6 +4913,52 @@ impl Renderer {
                 cloud_pass.set_pipeline(&self.cloud_pipeline);
                 cloud_pass.set_bind_group(0, &group, &[]);
                 cloud_pass.draw(0..3, 0..1);
+                drop(cloud_pass);
+
+                // and laid back over the frame, four samples to a pixel,
+                // which is where the edges are kept
+                let laid = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Cloud Laid Bind Group"),
+                    layout: &self.laid_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&self.cloud_small),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&self.depth.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.cloud_buffer.as_entire_binding(),
+                        },
+                    ],
+                });
+                let (into, onto) = match &self.colour {
+                    Some(many) => (many, Some(view)),
+                    None => (view, None),
+                };
+                let mut laid_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Cloud Laid Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: into,
+                        depth_slice: None,
+                        resolve_target: onto,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: timing_writes(&mut self.timing, crate::cost::LAID),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                laid_pass.set_pipeline(&self.laid_pipeline);
+                laid_pass.set_bind_group(0, &laid, &[]);
+                laid_pass.draw(0..3, 0..1);
             }
         }
 
@@ -7229,17 +7292,47 @@ unsafe impl bytemuck::Zeroable for Clouded {}
 /// The same substitution the mesh shader makes, and for the same reason:
 /// a device that will not multisample has a depth texture of another type,
 /// and the only thing that would exercise the fallback is a run.
-pub fn cloud_source(samples: u32) -> std::borrow::Cow<'static, str> {
+pub fn cloud_source(samples: u32, by: u32) -> std::borrow::Cow<'static, str> {
     let whole = format!(
         "{}\n{}",
         CLOUD_BODY,
         include_str!("../../res/shaders/cloud.wgsl")
     );
 
+    std::borrow::Cow::Owned(for_a_depth_of(marching_by(whole, by), samples))
+}
+
+/// Spec 0164's laying, which reads the march's picture and the same depth,
+/// and is the only pass that writes the cloud into the frame.
+pub fn laid_source(samples: u32, by: u32) -> std::borrow::Cow<'static, str> {
+    std::borrow::Cow::Owned(for_a_depth_of(
+        marching_by(String::from(CLOUD_LAID), by),
+        samples,
+    ))
+}
+
+/// How many of the frame's pixels one marched pixel stands for, written
+/// into the shader rather than passed in a uniform, the way the depth
+/// texture's own type is.
+fn marching_by(source: String, by: u32) -> String {
+    source
+        .replace(
+            "const MARCH_BY: i32 = 2;",
+            &format!("const MARCH_BY: i32 = {};", by),
+        )
+        .replace(
+            "const MARCH_BY: i32 = 1;",
+            &format!("const MARCH_BY: i32 = {};", by),
+        )
+}
+
+/// A device that will not multisample has a depth texture of another type,
+/// and the only thing that would exercise the fallback is a run.
+fn for_a_depth_of(source: String, samples: u32) -> String {
     if samples > 1 {
-        std::borrow::Cow::Owned(whole)
+        source
     } else {
-        std::borrow::Cow::Owned(whole.replace("texture_depth_multisampled_2d", "texture_depth_2d"))
+        source.replace("texture_depth_multisampled_2d", "texture_depth_2d")
     }
 }
 
@@ -7250,6 +7343,9 @@ pub fn cloud_source(samples: u32) -> std::borrow::Cow<'static, str> {
 /// showing a different sky from the window beside it is the fault spec
 /// 0067 is about, and two copies of a march is how it happens.
 pub const CLOUD_BODY: &str = include_str!("../../res/shaders/cloud_body.wgsl");
+
+/// Spec 0164's laying shader, read as text for the same reason.
+pub const CLOUD_LAID: &str = include_str!("../../res/shaders/cloud_laid.wgsl");
 
 /// What the cloud pass binds: its own uniform, the field, how the field is
 /// read, and the depth the scene left behind.
@@ -7307,7 +7403,11 @@ fn create_cloud_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Cloud Shader"),
-        source: wgpu::ShaderSource::Wgsl(cloud_source(samples)),
+        // **The depth's sample count, and the pass's own is one.** Spec
+        // 0164 runs the march into a picture of its own, which is never
+        // multisampled, while the depth it reads is the frame's and may
+        // be.
+        source: wgpu::ShaderSource::Wgsl(cloud_source(samples, cloud::MARCH_BY)),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Cloud Pipeline Layout"),
@@ -7333,7 +7433,7 @@ fn create_cloud_pipeline(
                 // has already been dimmed by what stands in front of it
                 // inside the cloud. Ordinary alpha blending would dim it
                 // a second time.
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                blend: Some(wgpu::BlendState::REPLACE),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: Default::default(),
@@ -7344,6 +7444,95 @@ fn create_cloud_pipeline(
         // a test would throw the whole ray away where a hill stands at the
         // bottom of it, cloud and all.
         depth_stencil: None,
+        // **One, whatever the frame is.** The march has a picture of its
+        // own now and nothing samples it more than once.
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// What spec 0164's laying binds: the march's picture, the frame's depth,
+/// and the front of the cloud's uniform, which is the matrix that turns a
+/// pixel and a depth into a distance.
+fn create_laid_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Cloud Laid Bind Group Layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: true,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Spec 0164's laying: one triangle over the frame, the march's picture
+/// read four samples at a time, and the cloud blended in where it lands.
+fn create_laid_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    layout: &wgpu::BindGroupLayout,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Cloud Laid Shader"),
+        source: wgpu::ShaderSource::Wgsl(laid_source(samples, cloud::MARCH_BY)),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Cloud Laid Pipeline Layout"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Cloud Laid Pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fragment_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                // premultiplied for the reason the march itself was
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
         multisample: wgpu::MultisampleState {
             count: samples,
             ..Default::default()
@@ -7351,6 +7540,33 @@ fn create_cloud_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// The picture spec 0164's march runs into: a fraction of the frame, never
+/// multisampled, and read back by the laying.
+fn marched_small(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureView {
+    let (wide, tall) = cloud::small_of(width, height);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Marched Cloud"),
+        size: wgpu::Extent3d {
+            width: wide,
+            height: tall,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+
+    texture.create_view(&Default::default())
 }
 
 /// Spec 0098's shader, read the way `mesh_source` reads the mesh one: the

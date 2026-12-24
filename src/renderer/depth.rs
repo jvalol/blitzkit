@@ -656,8 +656,9 @@ mod shader {
     /// at startup, exactly as the mesh one did.
     #[test]
     fn the_cloud_shader_asks_for_the_depth_it_is_given() {
-        let many = crate::renderer::cloud_source(super::SAMPLES[0]);
-        let one = crate::renderer::cloud_source(1);
+        let many =
+            crate::renderer::cloud_source(super::SAMPLES[0], crate::renderer::cloud::MARCH_BY);
+        let one = crate::renderer::cloud_source(1, crate::renderer::cloud::MARCH_BY);
 
         assert!(
             many.contains("texture_depth_multisampled_2d"),

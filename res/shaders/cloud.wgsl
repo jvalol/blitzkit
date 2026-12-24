@@ -28,6 +28,12 @@ fn vertex_main(@builtin(vertex_index) which: u32) -> Pixel {
     return out;
 }
 
+// How many of the frame's pixels one of this pass's pixels stands for, per
+// spec 0164. One where the march runs at the frame's own size, two where
+// it runs into a picture half the frame each way. Written as a constant
+// the renderer substitutes, the way the depth texture's type is.
+const MARCH_BY: i32 = 1;
+
 @fragment
 fn fragment_main(pixel: Pixel) -> @location(0) vec4<f32> {
     // the far plane in clip space, carried back to where the eye stands,
@@ -36,7 +42,8 @@ fn fragment_main(pixel: Pixel) -> @location(0) vec4<f32> {
     let way = normalize(far.xyz / far.w);
 
     // what the scene drew here, if anything, so the walk stops at it
-    let where_on_screen = vec2<i32>(floor(pixel.at.xy));
+    let last = vec2<i32>(textureDimensions(scene_depth)) - vec2<i32>(1, 1);
+    let where_on_screen = min(vec2<i32>(floor(pixel.at.xy)) * MARCH_BY, last);
     let wrote = textureLoad(scene_depth, where_on_screen, 0);
     var reaches = 1.0e9;
 

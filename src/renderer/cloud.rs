@@ -19,6 +19,64 @@ pub const APART: f32 = 24.0;
 /// scale there was when it was picked.
 pub const CHOSEN_AT: f32 = 1_100.0;
 
+/// How many of the frame's pixels one marched pixel stands for. Spec 0164.
+///
+/// **Two, which is a quarter of the fragments.** The march is linear in
+/// pixels and nothing it draws has detail at the scale of one: its stride
+/// is `APART` and its field turns over `CHOSEN_AT`, both of them hundreds
+/// of metres where a pixel at arm's length is a fraction of one.
+pub const MARCH_BY: u32 = 2;
+
+/// How near two distances have to stand before they are taken for one
+/// surface: this much of the nearer, and at least [`A_METRE`].
+pub const TOGETHER: f32 = 0.02;
+pub const A_METRE: f32 = 1.0;
+
+/// How big the march's own picture is for a frame this size.
+///
+/// Rounded up, so the picture covers the frame rather than stopping a
+/// pixel short of it, and never smaller than one pixel, because a surface
+/// of none cannot be made.
+pub fn small_of(wide: u32, tall: u32) -> (u32, u32) {
+    (
+        wide.div_ceil(MARCH_BY).max(1),
+        tall.div_ceil(MARCH_BY).max(1),
+    )
+}
+
+/// Which of the four marched samples around a pixel to lay on it, given
+/// how far each of them stopped and how far the pixel itself did.
+///
+/// `None` where all four stand together, which means blend them: that is
+/// the ordinary case, over open ground or open sky, and it is what keeps a
+/// cloud smooth rather than blocky. Where they disagree the pixel is at an
+/// edge, and it takes the nearest one outright, because an average there
+/// is a cloud laid over the thing standing in front of it.
+///
+/// A pixel nothing was drawn into stands at infinity rather than at
+/// nought, which is the march's own convention and what keeps the sky from
+/// being read as very distant ground.
+pub fn laid_from(theirs: [f32; 4], mine: f32) -> Option<usize> {
+    let together = (mine * TOGETHER).max(A_METRE);
+    let furthest = theirs
+        .iter()
+        .fold(0.0_f32, |most, one| most.max((one - mine).abs()));
+
+    if furthest <= together {
+        return None;
+    }
+
+    let mut best = 0;
+
+    for (n, one) in theirs.iter().enumerate() {
+        if (one - mine).abs() < (theirs[best] - mine).abs() {
+            best = n;
+        }
+    }
+
+    Some(best)
+}
+
 /// How far apart two samples stand, for a field laid this wide.
 ///
 /// **A share of the field's own turn and not a distance.** Nothing in a
@@ -344,6 +402,133 @@ mod tests {
             apart_for(0.0) >= 1.0,
             "a field of no width gives a stride of {}",
             apart_for(0.0)
+        );
+    }
+
+    /// Spec 0164: the march's own picture is a quarter of the frame's
+    /// fragments, rounded up so it covers the frame.
+    #[test]
+    fn a_small_march_is_a_quarter_of_the_frame() {
+        assert_eq!(
+            small_of(1200, 948),
+            (600, 474),
+            "an even frame halved badly"
+        );
+        // an odd frame rounds up, or the last row of pixels has nothing to
+        // read
+        assert_eq!(small_of(1201, 949), (601, 475), "an odd frame rounded down");
+        assert_eq!(small_of(1, 1), (1, 1), "a frame one pixel across");
+        assert_eq!(small_of(0, 0), (1, 1), "a frame of nothing made no surface");
+    }
+
+    /// Spec 0164: the march reads the frame's depth at its own scale, and
+    /// the shader is told which that is.
+    #[test]
+    fn the_small_march_reads_the_frame_s_depth() {
+        let small = crate::renderer::cloud_source(8, 2);
+        let whole = crate::renderer::cloud_source(8, 1);
+
+        assert!(
+            small.contains("const MARCH_BY: i32 = 2;"),
+            "a march at half size walks the depth one pixel for one"
+        );
+        assert!(
+            whole.contains("const MARCH_BY: i32 = 1;"),
+            "a march at the frame's own size steps the depth by more than one"
+        );
+        assert!(
+            crate::renderer::laid_source(8, 2).contains("const MARCH_BY: i32 = 2;"),
+            "the laying reads the march's picture at a different scale from the march"
+        );
+    }
+
+    /// Spec 0164: at an edge the pixel takes the sample that stopped where
+    /// it did, not an average of a cloud and the hill in front of it.
+    #[test]
+    fn the_nearest_sample_is_the_one_laid_down() {
+        // a pixel on a hill 2,000 metres off, with three of its four
+        // samples looking past the hill into open sky
+        let sky = 1.0e9;
+
+        assert_eq!(
+            laid_from([sky, sky, 2_000.0, sky], 2_000.0),
+            Some(2),
+            "the pixel took a sample that stopped somewhere else"
+        );
+        // and the same pixel one step over, where the near sample is the
+        // last of the four
+        assert_eq!(
+            laid_from([sky, sky, sky, 2_010.0], 2_000.0),
+            Some(3),
+            "the nearest of four was not the one chosen"
+        );
+    }
+
+    /// Spec 0164: and in the ordinary case all four are blended, which is
+    /// what keeps a cloud smooth rather than blocky.
+    #[test]
+    fn samples_at_one_distance_are_blended() {
+        let sky = 1.0e9;
+
+        assert_eq!(
+            laid_from([sky, sky, sky, sky], sky),
+            None,
+            "open sky was laid down from one sample of four"
+        );
+        // a hillside at three kilometres, the four samples a metre or two
+        // apart on it, which is one surface
+        assert_eq!(
+            laid_from([3_000.0, 3_002.0, 2_998.0, 3_001.0], 3_000.0),
+            None,
+            "one hillside was read as four things"
+        );
+        // and the same spread at three metres, which is not one surface
+        assert_eq!(
+            laid_from([3.0, 5.0, 1.0, 4.0], 3.0),
+            Some(0),
+            "two things a couple of metres apart were blended into each other"
+        );
+    }
+
+    /// Spec 0164: a pixel nothing was drawn into stands at infinity, so no
+    /// distance of ground is ever near enough the sky to be blended with
+    /// it.
+    #[test]
+    fn nothing_drawn_stands_at_infinity() {
+        let sky = 1.0e9;
+        // the furthest the world goes is the horizon, and even that is
+        // nowhere near where the sky stands
+        let far = 20_000.0;
+
+        assert_eq!(
+            laid_from([sky, far, sky, sky], sky),
+            Some(0),
+            "distant ground was taken for sky"
+        );
+        assert_eq!(
+            laid_from([sky, far, far, far], far),
+            Some(1),
+            "sky was taken for distant ground"
+        );
+    }
+
+    /// Spec 0164: and the shader lays it down by the same numbers this
+    /// module holds, since the two are one rule written twice.
+    #[test]
+    fn the_laying_shader_says_what_the_rule_says() {
+        let shader = crate::renderer::CLOUD_LAID;
+
+        assert!(
+            shader.contains(&format!("const TOGETHER: f32 = {:?};", TOGETHER)),
+            "the shader calls two distances the same surface at a different spread"
+        );
+        assert!(
+            shader.contains(&format!("const A_METRE: f32 = {:?};", A_METRE)),
+            "the shader's floor on that spread is not this module's"
+        );
+        assert!(
+            shader.contains("1.0e9"),
+            "the shader stands an undrawn pixel somewhere other than infinity"
         );
     }
 
@@ -716,7 +901,7 @@ mod tests {
         );
 
         for which in [
-            crate::renderer::cloud_source(8).to_string(),
+            crate::renderer::cloud_source(8, MARCH_BY).to_string(),
             crate::renderer::trace_source(),
         ] {
             assert!(
@@ -729,7 +914,7 @@ mod tests {
     #[test]
     fn both_passes_are_told_the_same_cloud() {
         let body = crate::renderer::CLOUD_BODY;
-        let pass = crate::renderer::cloud_source(8);
+        let pass = crate::renderer::cloud_source(8, MARCH_BY);
         let tracer = crate::renderer::trace_source();
 
         assert!(
