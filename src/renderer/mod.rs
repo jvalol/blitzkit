@@ -309,6 +309,8 @@ pub struct Renderer {
     /// says. One cull mode, because glass is a flat panel seen from the
     /// front and a mirror you can walk behind is not a thing this builds.
     glass_pipeline: wgpu::RenderPipeline,
+    /// And the one a pane of water wears, per spec 0159.
+    water_glass_pipeline: wgpu::RenderPipeline,
     /// Where the glass surfaces of one frame stand, written per frame the
     /// way the outlines' buffer is.
     glass_buffer: wgpu::Buffer,
@@ -1435,6 +1437,25 @@ impl Renderer {
             "fs_glass",
         );
 
+        // **And one beside it for water, per spec 0159.** A pane whose mesh
+        // was made by `add_water_mesh` is drawn by this instead: the same
+        // pass, the same bindings and the same depth, with the water
+        // shader's angle, depth and colour over the picture it gives back.
+        let water_glass_pipeline = create_mesh_pipeline(
+            &device,
+            drawn,
+            MeshLayouts {
+                camera: &camera_bind_group_layout,
+                texture: &texture_bind_group_layout,
+                shadow: &shadow_bind_group_layout,
+                scene_depth: &scene_depth_layout,
+            },
+            depth::mesh_primitive_state(),
+            depth::read_only_state(),
+            samples,
+            "fs_water_glass",
+        );
+
         // and once for the sky, per spec 0086. The same pass again with
         // nothing but the colour, the picture and the fill in its fragment
         // stage: a backdrop is not a surface the sun falls on, and shaded as
@@ -1766,6 +1787,7 @@ impl Renderer {
             culling: true,
             translucent_pipelines,
             glass_pipeline,
+            water_glass_pipeline,
             glass_buffer,
             lens_pipeline,
             lens_buffer,
@@ -4651,7 +4673,6 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            glass_pass.set_pipeline(&self.glass_pipeline);
             glass_pass.set_bind_group(0, &self.camera_bind_group, &[0]);
             glass_pass.set_bind_group(2, &self.shadow_bind_group, &[]);
             glass_pass.set_bind_group(3, &self.scene_depth_bind_group, &[]);
@@ -4676,6 +4697,13 @@ impl Renderer {
                     continue;
                 }
 
+                // per pane, per spec 0159: water is drawn by the water
+                // shader wherever it is drawn
+                glass_pass.set_pipeline(if mesh.water {
+                    &self.water_glass_pipeline
+                } else {
+                    &self.glass_pipeline
+                });
                 glass_pass.set_bind_group(1, texture, &[]);
                 glass_pass.set_vertex_buffer(0, self.pool_vertices.slice(..));
                 glass_pass.set_vertex_buffer(1, self.glass_buffer.slice(..));

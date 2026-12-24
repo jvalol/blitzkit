@@ -1712,6 +1712,36 @@ impl Scene {
         });
     }
 
+    /// The same for a body of water, which gives the picture back by the
+    /// angle you look at it rather than whole. Spec 0159.
+    ///
+    /// **Which shader a pane wears is the mesh's business and not this
+    /// call's**: a mesh made by [`add_water_mesh`] is drawn by the water
+    /// shader wherever it is drawn, the way it already is in the mesh
+    /// pass. What this adds over [`glass`] is the shininess, since water
+    /// carries the sun's own highlight and a mirror does not.
+    ///
+    /// `tint` is the water's own colour and how much of it a metre of the
+    /// stuff stops, per spec 0102, and nothing in it tints the reflection:
+    /// how much of the picture survives is the angle.
+    ///
+    /// [`add_water_mesh`]: crate::renderer::Renderer::add_water_mesh
+    /// [`glass`]: Scene::glass
+    pub fn water_glass(
+        &mut self,
+        mesh: MeshId,
+        target: TextureId,
+        transform: &Transform,
+        tint: Vec4,
+        shininess: f32,
+    ) {
+        self.glass.push(Glass {
+            mesh,
+            target,
+            instance: Instance::new(transform, tint, shininess),
+        });
+    }
+
     pub fn glass_surfaces(&self) -> &[Glass] {
         &self.glass
     }
@@ -5115,6 +5145,45 @@ mod tests {
             bright.glows(),
             "a tint past white should glow, like neon does"
         );
+    }
+
+    /// Spec 0159: water handed a mirror keeps the sun's own highlight.
+    ///
+    /// **Which is the whole of what `water_glass` adds.** A mirror shows a
+    /// scene that was lit when it was drawn, so spec 0092's glass asks for
+    /// no shininess and is given nought; water is a surface the sun stands
+    /// on as well as a thing that gives a picture back, and a water pane
+    /// with no shininess is water with the glitter taken off it.
+    #[test]
+    fn water_given_a_mirror_keeps_its_highlight() {
+        let mut scene = Scene::new();
+        let at = Transform::at(glam::Vec3::ZERO);
+
+        scene.glass(MeshId(0), TextureId(1), &at, Vec4::ONE);
+        scene.water_glass(MeshId(0), TextureId(1), &at, Vec4::ONE, 420.0);
+
+        let [mirror, water] = [0, 1].map(|n| scene.glass_surfaces()[n].instance);
+
+        assert_eq!(mirror.shininess, 0.0, "a mirror asks for no highlight");
+        assert_eq!(
+            water.shininess, 420.0,
+            "the water's own tightness did not reach the pane"
+        );
+    }
+
+    /// Spec 0159: and is hung the same way every other pane is.
+    #[test]
+    fn water_glass_hangs_a_pane_like_any_other() {
+        let mut scene = Scene::new();
+        let at = Transform::at(glam::vec3(1.0, 2.0, 3.0));
+
+        scene.water_glass(MeshId(7), TextureId(9), &at, Vec4::ONE, 420.0);
+
+        let panes = scene.glass_surfaces();
+
+        assert_eq!(panes.len(), 1, "one call, one pane");
+        assert_eq!(panes[0].mesh, MeshId(7));
+        assert_eq!(panes[0].target, TextureId(9));
     }
 
     /// Spec 0110: two draws of one mesh with different bump maps are two

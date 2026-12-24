@@ -1832,6 +1832,18 @@ fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
     // reflected.
     let given_back = uniforms.ambient.rgb + surface.light * ROOM + surface.highlight;
 
+    return water_over(in, surface, glance, through, given_back);
+}
+
+// What a water surface comes to once its reflection is worked out, which is
+// the half of it [`fs_water`] and [`fs_water_glass`] share.
+fn water_over(
+    in: VertexOutput,
+    surface: Lit,
+    glance: f32,
+    through: f32,
+    given_back: vec3<f32>,
+) -> vec4<f32> {
     // **And what fell on the other side comes through.** Spec 0102. A lamp
     // under the surface is behind it from the room, so none of the above
     // reaches it: the lambert on the face you can see is negative and a
@@ -1862,4 +1874,77 @@ fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
         ),
         mix(through, 1.0, glance),
     );
+}
+
+// How far a ripple moves the picture the water gives back. Spec 0159.
+//
+// **In clip space, so a wave a metre across moves the reflection by about
+// what a wave a metre across should.** The tilt is a direction in the
+// world and the picture is read on the screen, so the same turn of the
+// view projection that puts a vertex on the screen puts the tilt there
+// too, and the division by `w` is what makes a ripple a hundred metres
+// off move the picture a hundredth of what the same ripple moves at your
+// feet.
+//
+// A half. At one the far bank came apart into stripes, a surface at
+// grazing having most of a screen's worth of water behind every pixel;
+// under a quarter the reflection is a mirror with a sheen on it.
+const RIPPLES: f32 = 0.5;
+
+// Spec 0159: water that gives back a mirror's picture rather than a guess
+// at the room.
+//
+// **[`fs_water`] with its reflection drawn instead of invented.** The one
+// term that shader could not know is what is above the surface, and its
+// own note says so: what it does with the fill, a share of the sun and
+// the highlight is a stand-in. Where the game hangs a mirror in the
+// water's plane and hands the water that picture, the stand-in is a
+// picture of the sky, the far bank and whatever is standing on it.
+//
+// **Read at the fragment and not at a texture coordinate**, per spec
+// 0092, which is what makes a mirror a mirror: the map from a point on
+// the surface to the point of the reflection belonging there is
+// projective. Moved by [`RIPPLES`], which is the whole of the difference
+// between water and a sheet of glass lying in a field.
+//
+// The picture comes back whole rather than tinted. Everything about how
+// much of it survives is in the angle: `fresnel` hands back a few per
+// cent looking straight down and nearly all of it at grazing, which is
+// what water does, and the water's own colour is what the other side of
+// that mix is made of.
+@fragment
+fn fs_water_glass(in: VertexOutput) -> @location(0) vec4<f32> {
+    // **Its own colour and no picture.** The texture bound to a pane is
+    // the mirror's target, so reading it by `uv` would wrap a picture of
+    // the world round the surface. The tint is the whole of the base.
+    let surface = lit_surface(
+        in,
+        bent(normalize(in.normal), in.world_position, in.uv),
+        vec4<f32>(1.0),
+    );
+    let glance = fresnel(abs(dot(surface.normal, surface.to_viewer)));
+
+    // **How far this patch tilts, against the surface it is part of.** The
+    // chop and the bump are both in the shaded normal and neither is in
+    // the geometry, so the difference between the two is the ripple. The
+    // lie of the surface comes off the derivatives rather than a uniform,
+    // which is what lets this work on water bent round a world.
+    let lying = normalize(cross(dpdx(in.world_position), dpdy(in.world_position)));
+    let tilt = surface.normal - lying * dot(surface.normal, lying);
+    let moved = uniforms.view_projection * vec4<f32>(tilt * RIPPLES, 0.0);
+    let ndc = in.clip.xyz / in.clip.w;
+    let uv = clamp(
+        vec2<f32>(ndc.x * -0.5 + 0.5, ndc.y * -0.5 + 0.5) - moved.xy / in.clip.w * 0.5,
+        vec2<f32>(0.0),
+        vec2<f32>(1.0),
+    );
+    let reflected = textureSample(surface_texture, surface_sampler, uv).rgb;
+
+    let path = depth_through(in.clip_position);
+    var through = surface.base.a;
+    if path > 0.0 {
+        through = 1.0 - pow(1.0 - surface.base.a, path);
+    }
+
+    return water_over(in, surface, glance, through, reflected + surface.highlight);
 }
