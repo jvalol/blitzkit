@@ -22,6 +22,16 @@ use blitzkit::renderer::scene::{Instance, MeshId, Scene, TextureId};
 use blitzkit::renderer::{Picture, Renderer};
 use glam::{vec3, vec4, Vec3};
 
+/// A body for the water meshes these pictures draw, which have no
+/// simulation behind them: spec 0160 asks a water mesh what its ripples
+/// are doing, and a plane standing in for a pool is doing nothing.
+fn still_water() -> blitzkit::water::Water {
+    let mut water = blitzkit::water::Water::new(Vec3::ZERO, glam::vec2(1.0, 1.0), 1.0, 4);
+    water.chop = 0.0;
+
+    water
+}
+
 /// How big a picture is, which the engine says rather than this file,
 /// because every game that takes one wants the same answer. See
 /// `blitzkit::picture::SIZE`.
@@ -334,7 +344,7 @@ fn standing(shot: &Shot) -> impl FnOnce(&mut Renderer) -> (Scene, Camera) + '_ {
             cube: renderer.add_mesh(&MeshData::cube()),
             sphere: renderer.add_mesh(&MeshData::sphere(32, 24)),
             floor: renderer.add_mesh(&MeshData::plane()),
-            pool: renderer.add_water_mesh(&MeshData::plane()),
+            pool: renderer.add_water_mesh(&MeshData::plane(), &still_water()),
         };
         let mut scene = Scene::new();
         let mut camera = Camera::new();
@@ -1562,7 +1572,7 @@ mod clock {
                 cube: renderer.add_mesh(&MeshData::cube()),
                 sphere: renderer.add_mesh(&MeshData::sphere(32, 24)),
                 floor: renderer.add_mesh(&MeshData::plane()),
-                pool: renderer.add_water_mesh(&MeshData::plane()),
+                pool: renderer.add_water_mesh(&MeshData::plane(), &still_water()),
             };
             let mut scene = Scene::new();
             let geometry = Geometry::new();
@@ -1613,7 +1623,7 @@ mod clock {
                 cube: renderer.add_mesh(&MeshData::cube()),
                 sphere: renderer.add_mesh(&MeshData::sphere(32, 24)),
                 floor: renderer.add_mesh(&MeshData::plane()),
-                pool: renderer.add_water_mesh(&MeshData::plane()),
+                pool: renderer.add_water_mesh(&MeshData::plane(), &still_water()),
             };
             let mut scene = Scene::new();
             let geometry = Geometry::new();

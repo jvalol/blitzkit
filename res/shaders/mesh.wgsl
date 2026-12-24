@@ -416,6 +416,9 @@ struct VertexOutput {
     @location(12) relief: f32,
     /// Whether the room's light reaches this surface at all. Spec 0147.
     @location(13) unlit: f32,
+    /// How steep this water's painted ripples are, and its own clock.
+    /// Spec 0160.
+    @location(14) chop: vec2<f32>,
 };
 
 // Per vertex: the mesh. Per instance: where it goes, what color it is, and how
@@ -442,6 +445,9 @@ fn vs_main(
     /// 0150, and `Instance::drift` for why it is added here rather than in
     /// the fragment stage.
     @location(16) drift: vec2<f32>,
+    /// How steep this water's painted ripples are and what its clock
+    /// reads, per spec 0160. Nought for everything that is not water.
+    @location(17) chop: vec2<f32>,
 ) -> VertexOutput {
     // **The eye comes off here and not on the CPU.** An instance is written
     // where it stands, so a kept run can be written once and drawn for as
@@ -467,6 +473,7 @@ fn vs_main(
     out.sun = sun;
     out.relief = relief;
     out.unlit = unlit;
+    out.chop = chop;
     out.clip = out.clip_position;
     return out;
 }
@@ -1791,12 +1798,100 @@ fn fs_glass(in: VertexOutput) -> @location(0) vec4<f32> {
 /// far end of a pool from washing out is the falloff, which is already in
 /// `point_light`: a lens at the bottom lights the surface barely at all.
 const COMES_THROUGH: f32 = 2.2;
+// Spec 0043's six ripples, worked out where they are looked at rather
+// than where a node happens to be. Spec 0160.
+//
+// **The other copy is `water::ripples` in Rust**, which carries the
+// reasoning and the table both of them read: six waves, each going its
+// own way at its own speed, each crest bent along its own length so the
+// sum is chop rather than corduroy.
+//
+// Summed per vertex, every one of these waves fell through Elysium's
+// crossing, whose nodes are 2.3 metres apart where the longest of them
+// is 86 centimetres. What comes back is horizontal: add it to a normal,
+// times how steep the body was told to be, and normalize.
+const CHOPS: array<vec4<f32>, 6> = array<vec4<f32>, 6>(
+    vec4<f32>(0.36, 7.3, 2.1, 0.55),
+    vec4<f32>(0.73, 11.1, 2.6, 0.40),
+    vec4<f32>(1.10, 16.9, 3.2, 0.29),
+    vec4<f32>(1.93, 25.7, 3.9, 0.21),
+    vec4<f32>(2.30, 39.1, 4.7, 0.15),
+    vec4<f32>(2.67, 59.4, 5.6, 0.11),
+);
+
+// How far a crest bends along its own length, and how quickly.
+const BENDS: f32 = 1.7;
+const WANDERS: f32 = 0.37;
+
+fn ripples(at: vec3<f32>, since: f32, across: f32) -> vec3<f32> {
+    var fine = vec3<f32>(0.0);
+
+    for (var n = 0; n < 6; n++) {
+        let wave = CHOPS[n];
+
+        // a wave smaller than the pixel looking at it is dropped rather
+        // than drawn: see `water::ripples`, which says what it costs
+        let held = 1.0 - smoothstep(0.5, 1.0, across * wave.y / PI);
+
+        if held <= 0.0 {
+            continue;
+        }
+
+        let sin_ = sin(wave.x);
+        let cos_ = cos(wave.x);
+        let across = at.x * cos_ + at.z * sin_;
+        let along = at.z * cos_ - at.x * sin_;
+
+        let wander = along * wave.y * WANDERS;
+        let phase = across * wave.y + since * wave.z + BENDS * sin(wander);
+
+        let lean = wave.w * cos(phase);
+        let sideways = lean * BENDS * WANDERS * cos(wander);
+
+        fine += vec3<f32>(
+            -(cos_ * lean - sin_ * sideways),
+            0.0,
+            -(sin_ * lean + cos_ * sideways),
+        ) * held;
+    }
+
+    return fine;
+}
+
+// The normal a body of water meets the eye with: the grid's own slope
+// with spec 0160's ripples laid over it. A draw that asked for no chop
+// gets the normal it came with, which is every water this engine drew
+// before the term arrived.
+//
+// **Horizontal and in the world's axes**, which is how `water::ripples`
+// writes it and is right to within the curve of a world: Elysium's
+// crossing leans by nine tenths of a degree end to end, and a ripple a
+// tenth of a metre long does not care.
+fn chopped(in: VertexOutput) -> vec3<f32> {
+    let normal = normalize(in.normal);
+
+    if in.chop.x <= 0.0 {
+        return normal;
+    }
+
+    // how much water one pixel of this one covers, which is what says
+    // which of the six waves can be drawn at all
+    let across = max(
+        length(dpdx(in.world_position)),
+        length(dpdy(in.world_position)),
+    );
+
+    return normalize(
+        normal + ripples(in.world_position, in.chop.y, across) * in.chop.x
+    );
+}
+
 
 @fragment
 fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
     let surface = lit_surface(
         in,
-        bent(normalize(in.normal), in.world_position, in.uv),
+        bent(chopped(in), in.world_position, in.uv),
         textureSample(surface_texture, surface_sampler, in.uv),
     );
 
@@ -1919,7 +2014,7 @@ fn fs_water_glass(in: VertexOutput) -> @location(0) vec4<f32> {
     // the world round the surface. The tint is the whole of the base.
     let surface = lit_surface(
         in,
-        bent(normalize(in.normal), in.world_position, in.uv),
+        bent(chopped(in), in.world_position, in.uv),
         vec4<f32>(1.0),
     );
     let glance = fresnel(abs(dot(surface.normal, surface.to_viewer)));

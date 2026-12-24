@@ -158,6 +158,11 @@ pub(crate) struct Pushed<'a> {
     /// says nothing about a mask is cut by its own alpha and nothing else.
     pub(crate) mask: TextureId,
     pub(crate) bounds: Aabb,
+    /// What this run's water is doing, per spec 0160: how steep its
+    /// ripples are and what its clock reads, written into every instance
+    /// as it is laid down. `Instance::STILL` for everything that is not
+    /// water, which is every run but a handful.
+    pub(crate) chop: [f32; 2],
     pub(crate) instances: &'a [Instance],
     /// Where each kind of instance lies inside this run, when each kind lies
     /// together. Spec 0059.
@@ -225,6 +230,9 @@ pub(crate) fn of_a_keeping<'a>(
         bump: keeping.bump,
         mask: keeping.mask,
         bounds,
+        // a kept run is a run that does not change, and water changes
+        // every frame
+        chop: Instance::STILL,
         instances: &keeping.instances,
         quarters: keeping.quarters,
         sky: false,
@@ -265,6 +273,10 @@ pub(crate) fn pick(
         // one mesh can be drawn solid here and see-through there and glowing
         // somewhere else, so the split is per instance and each quarter gets
         // its own run
+        // what this run's water is doing, bound here because the closures
+        // below name their own instance `one` and this is the run's
+        let chop = one.chop;
+
         for (kind, &(see_through, glowing)) in
             [(false, false), (false, true), (true, false), (true, true)]
                 .iter()
@@ -395,7 +407,7 @@ pub(crate) fn pick(
                         _ => {
                             let (first, count) = *whole.get_or_insert_with(|| {
                                 let first = instances.len() as u32;
-                                instances.extend(quarter.iter().map(|one| one.shifted(carry)));
+                                instances.extend(quarter.iter().map(|one| one.laid(carry, chop)));
 
                                 (first, quarter.len() as u32)
                             });
@@ -443,7 +455,7 @@ pub(crate) fn pick(
                 let (first, count) = if count as usize == quarter.len() {
                     *whole.get_or_insert_with(|| {
                         let first = instances.len() as u32;
-                        instances.extend(quarter.iter().map(|one| one.shifted(carry)));
+                        instances.extend(quarter.iter().map(|one| one.laid(carry, chop)));
 
                         (first, count)
                     })
@@ -454,7 +466,7 @@ pub(crate) fn pick(
                             .iter()
                             .zip(keeps.iter())
                             .filter(|(_, kept)| **kept)
-                            .map(|(one, _)| one.shifted(carry)),
+                            .map(|(one, _)| one.laid(carry, chop)),
                     );
 
                     (first, count)
@@ -731,6 +743,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: None,
             sky: false,
@@ -783,6 +796,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: None,
             sky: false,
@@ -843,6 +857,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: None,
             sky: false,
@@ -870,6 +885,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: None,
             sky: false,
@@ -922,6 +938,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: None,
             sky: false,
@@ -935,6 +952,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: None,
             sky: false,
@@ -991,6 +1009,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: None,
             sky: false,
@@ -1022,6 +1041,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: crate::renderer::scene::quarters_of(&instances),
             sky: false,
@@ -1070,6 +1090,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: None,
             sky: false,
@@ -1101,6 +1122,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: None,
             sky: false,
@@ -1200,6 +1222,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: crate::renderer::scene::quarters_of(&instances),
             sky: false,
@@ -1244,6 +1267,7 @@ mod tests {
             bump: TextureId::FLAT,
             mask: TextureId::FLAT,
             bounds,
+            chop: Instance::STILL,
             instances: &instances,
             quarters: crate::renderer::scene::quarters_of(&instances),
             sky: false,

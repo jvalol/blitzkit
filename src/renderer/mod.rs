@@ -436,6 +436,10 @@ pub const OVER_ALL: u8 = 6;
 struct GpuMesh {
     /// Spec 0075: drawn by the water pipelines rather than the ordinary ones.
     water: bool,
+    /// Spec 0160: how steep this water's painted ripples are, and what its
+    /// own clock reads, which the renderer writes into every instance of
+    /// it. Nought for everything that is not water.
+    chop: [f32; 2],
     /// Spec 0086: drawn by the sky pipeline, which is the ordinary one with
     /// the sun taken out.
     ///
@@ -2662,6 +2666,7 @@ impl Renderer {
             bounds: data.bounds(),
             boxy: data.is_box(),
             water: false,
+            chop: Instance::STILL,
             sky: false,
             over: 0,
             airless: false,
@@ -2686,11 +2691,32 @@ impl Renderer {
     /// Not inferred from the alpha. The arcade draws its grass see-through,
     /// and a blade of grass is edge on from nearly everywhere: shaded as
     /// water the whole field went grey.
-    pub fn add_water_mesh(&mut self, data: &MeshData) -> MeshId {
+    /// **And what it is doing, per spec 0160.** A body's chop and its own
+    /// clock are what the shader works the fine ripples out of, and they
+    /// are facts about the water rather than about one draw of it: the
+    /// arcade draws its pool as plain material, its tub as glowing glass
+    /// and Elysium's crossing as a pane of a mirror, and none of the
+    /// three should have to say what the water is doing.
+    pub fn add_water_mesh(&mut self, data: &MeshData, water: &crate::water::Water) -> MeshId {
         let id = self.add_mesh(data);
         self.meshes[id.0].water = true;
+        self.meshes[id.0].chop = [water.chop, water.rolling()];
 
         id
+    }
+
+    /// A water mesh rebuilt from its body, which is the call a game makes
+    /// every frame. Spec 0160.
+    ///
+    /// `data` is passed rather than taken from `water` because a game may
+    /// bend the sheet before it is drawn: Elysium's crossing is laid on a
+    /// ball.
+    pub fn update_water_mesh(&mut self, id: MeshId, data: &MeshData, water: &crate::water::Water) {
+        self.update_mesh(id, data);
+
+        if let Some(mesh) = self.meshes.get_mut(id.0) {
+            mesh.chop = [water.chop, water.rolling()];
+        }
     }
 
     /// The same, for a body that stands outside the world's air rather than
@@ -5371,6 +5397,7 @@ impl Renderer {
                 bump,
                 mask,
                 bounds: self.meshes[mesh.0].bounds,
+                chop: self.meshes[mesh.0].chop,
                 instances,
                 quarters: None,
                 hidden: false,
@@ -5436,6 +5463,8 @@ impl Renderer {
                     bump: TextureId::FLAT,
                     mask: TextureId::FLAT,
                     bounds: *bounds,
+                    // a backdrop is never water
+                    chop: Instance::STILL,
                     instances: held,
                     quarters: None,
                     hidden: false,
@@ -5718,7 +5747,17 @@ impl Renderer {
                 !is_the_deepest(scene, filling)
                     && Some(pane_wears(scene, pane.target, filling)) != filling
             })
-            .map(|pane| pane.instance.from_the_eye(self.camera.position))
+            .map(|pane| {
+                let mut one = pane.instance.from_the_eye(self.camera.position);
+                // and what its water is doing, per spec 0160, which the
+                // mesh carries because the body does
+                one.chop = self
+                    .meshes
+                    .get(pane.mesh.0)
+                    .map_or(Instance::STILL, |mesh| mesh.chop);
+
+                one
+            })
             .collect();
 
         if instances.is_empty() {

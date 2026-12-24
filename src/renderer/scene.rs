@@ -215,6 +215,31 @@ pub struct Instance {
     /// Nought and nought is where every picture in every game on this
     /// engine already lay, so not one pixel moved when the term arrived.
     pub drift: [f32; 2],
+    /// How steep the painted ripples on this water are, and what its own
+    /// clock reads. Spec 0160.
+    ///
+    /// **Because the ripples are worked out where they are looked at and
+    /// not where the nodes are.** The six waves of spec 0043's chop are a
+    /// tenth of a metre to a metre long; a pool's grid holds them and a
+    /// crossing 150 metres across does not, so summed per vertex the same
+    /// water is chop in one place and a smooth sheet in the other. The
+    /// shader needs both numbers to draw them: how steep the body was
+    /// told to be, and how long it has been running.
+    ///
+    /// **Filled by the renderer and not by a push**, from what
+    /// [`add_water_mesh`] and [`update_water_mesh`] were told about the
+    /// body. The ripple belongs to the water and not to the draw, so a
+    /// game that draws its pool as plain material, as glowing glass and
+    /// as a pane of a mirror does not have to say so three times, and
+    /// cannot say it three different ways.
+    ///
+    /// Nought is no painted ripple, which is what every surface in this
+    /// engine that is not water has and what water had before the term
+    /// arrived.
+    ///
+    /// [`add_water_mesh`]: crate::renderer::Renderer::add_water_mesh
+    /// [`update_water_mesh`]: crate::renderer::Renderer::update_water_mesh
+    pub chop: [f32; 2],
 }
 
 unsafe impl bytemuck::Pod for Instance {}
@@ -310,9 +335,14 @@ impl Instance {
             13 => Float32,
             14 => Float32,
             15 => Float32,
-            16 => Float32x2
+            16 => Float32x2,
+            17 => Float32x2
         ],
     };
+
+    /// A surface with no painted ripple on it, which is everything that
+    /// is not water. Spec 0160.
+    pub const STILL: [f32; 2] = [0.0, 0.0];
 
     /// A surface that is neither mirror nor chalk.
     pub const DEFAULT_SHININESS: f32 = 32.0;
@@ -402,6 +432,19 @@ impl Instance {
     /// this is both halves of that: subtracting the middle when the run is
     /// kept, and adding it back when one of its instances has to be measured
     /// or copied in the world's own terms.
+    /// Moved to where it stands and told what its water is doing. Spec
+    /// 0160.
+    ///
+    /// **One call and not two**, because every place a run is laid down
+    /// does both and a place that did one of them would be a run whose
+    /// water is still while the water beside it moves.
+    pub(crate) fn laid(&self, by: Vec3, chop: [f32; 2]) -> Self {
+        let mut moved = self.shifted(by);
+        moved.chop = chop;
+
+        moved
+    }
+
     pub(crate) fn shifted(&self, by: Vec3) -> Self {
         let mut moved = *self;
         moved.shift(by);
@@ -441,6 +484,7 @@ impl Instance {
             relief: Self::NO_RELIEF,
             unlit: Self::ROOM_LIT,
             drift: Self::NO_DRIFT,
+            chop: Self::STILL,
         }
     }
 
@@ -3812,10 +3856,10 @@ mod tests {
     fn an_instance_is_small() {
         // four tightly packed columns, a color, a shininess, a strength, a
         // glow, spec 0119's two, spec 0120's one, spec 0123's one, spec
-        // 0144's one, spec 0147's one and spec 0150's two.
+        // 0144's one, spec 0147's one, spec 0150's two and spec 0160's two.
         assert_eq!(
             std::mem::size_of::<Instance>(),
-            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8
+            48 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 8
         );
 
         // **A ceiling and not a measurement**, which is why it is round and
@@ -3824,7 +3868,7 @@ mod tests {
         // the arcade's heaviest frame writes tens of thousands of them, so
         // the thing worth noticing is a term that doubles the struct rather
         // than a term that costs eight bytes.
-        assert!(std::mem::size_of::<Instance>() <= 112);
+        assert!(std::mem::size_of::<Instance>() <= 120);
         assert_eq!(std::mem::offset_of!(Instance, color), 48);
         assert_eq!(std::mem::offset_of!(Instance, shininess), 64);
         assert_eq!(std::mem::offset_of!(Instance, specular), 68);
@@ -3835,6 +3879,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Instance, relief), 92);
         assert_eq!(std::mem::offset_of!(Instance, unlit), 96);
         assert_eq!(std::mem::offset_of!(Instance, drift), 100);
+        assert_eq!(std::mem::offset_of!(Instance, chop), 108);
 
         let attributes = Instance::DESC.attributes;
         assert_eq!(attributes[3].offset, 36);
@@ -3848,6 +3893,7 @@ mod tests {
         assert_eq!(attributes[11].offset, 92);
         assert_eq!(attributes[12].offset, 96);
         assert_eq!(attributes[13].offset, 100);
+        assert_eq!(attributes[14].offset, 108);
         assert_eq!(Instance::DESC.array_stride, Instance::SIZE);
     }
 

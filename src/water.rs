@@ -107,6 +107,84 @@ const CHOPS: [(f32, f32, f32, f32); 6] = [
 const BENDS: f32 = 1.7;
 const WANDERS: f32 = 0.37;
 
+/// The slope the painted ripples give the surface at a place, which is
+/// what `mesh.wgsl` works out for every pixel of water it draws.
+///
+/// Spec 0160. **This is the record of what the shader does and not a
+/// thing the engine calls to draw.** The six waves used to be summed per
+/// vertex and folded into the normal the mesh carried, which is right
+/// for a pool whose nodes are 17 centimetres apart and is nothing at all
+/// for Elysium's crossing, where they are 2.3 metres apart and every one
+/// of these waves is between a tenth of a metre and a metre long: the
+/// whole chop fell through the grid and the water came out a smooth
+/// sheet. Worked out where it is looked at, the detail is the same
+/// detail at any distance and on any grid.
+///
+/// Horizontal: this is what to add to a normal, times how steep the water
+/// is told to be, before it is normalized again. The waves run in world
+/// x and z and move with `since`, which is the water's own clock.
+///
+/// Mirrored in the shader by hand, the way `lighting` mirrors the
+/// shading. Two copies of one thing drift, so
+/// [`tests::the_ripples_are_what_the_shader_draws`] holds the table that
+/// both of them read.
+pub fn ripples(x: f32, z: f32, since: f32, across: f32) -> Vec3 {
+    let mut fine = Vec3::ZERO;
+
+    for (angle, wavenumber, speed, steep) in CHOPS {
+        // **A wave smaller than what is looking at it is dropped rather
+        // than drawn.** `across` is how much water one pixel covers, and
+        // a ripple whose crests are closer together than two of those
+        // cannot be drawn: what comes out is a moire of the sampling
+        // grid, which from 45 metres up turned Elysium's crossing into
+        // chicken wire. Faded from half of that limit so nothing appears
+        // at an edge, and what is left when the last of them goes is the
+        // mean, which is the flat the water would have had anyway.
+        let against = across * wavenumber / std::f32::consts::PI;
+        let held = 1.0 - smoothstep(0.5, 1.0, against);
+
+        if held <= 0.0 {
+            continue;
+        }
+
+        let (sin, cos) = angle.sin_cos();
+        // across the crests and along them, which are the two directions
+        // this wave has anything to say about
+        let across = x * cos + z * sin;
+        let along = z * cos - x * sin;
+
+        // **The crest wanders along its own length.** Six straight plane
+        // waves summed are corduroy whichever way they are aimed, because
+        // the strongest one is a third of the amplitude and its crests are
+        // lines. Bending each crest by a slow wave along itself is what
+        // makes chop out of them, and is what `garden::mottle` does to a
+        // rock.
+        let wander = along * wavenumber * WANDERS;
+        let phase = across * wavenumber + since * speed + BENDS * wander.sin();
+
+        // the slope of that wave, which no longer points only the way it
+        // travels: a bent crest leans along itself too.
+        let lean = steep * phase.cos();
+        let sideways = lean * BENDS * WANDERS * wander.cos();
+
+        fine += vec3(
+            -(cos * lean - sin * sideways),
+            0.0,
+            -(sin * lean + cos * sideways),
+        ) * held;
+    }
+
+    fine
+}
+
+/// Hermite between two edges, which is `smoothstep` in a shader and is
+/// not in Rust's standard library.
+fn smoothstep(from: f32, to: f32, at: f32) -> f32 {
+    let t = ((at - from) / (to - from)).clamp(0.0, 1.0);
+
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// How many substeps one `step` will take.
 ///
 /// A frame that arrives late makes the water slower to compute, up to here.
@@ -181,6 +259,9 @@ pub struct Water {
     /// container.
     pub rises_to: f32,
     /// How long it has been running, which the chop moves with.
+    ///
+    /// Read with [`Water::rolling`], since spec 0160 draws the chop where
+    /// it is looked at and the renderer has to be told what this reads.
     since: f32,
     /// Nodes along x and along z, which is one more than the cells each way.
     across: usize,
@@ -229,6 +310,12 @@ impl Water {
     }
 
     /// Nodes along x, and along z.
+    /// How long this body has been running, which its painted ripples
+    /// move with. Spec 0160.
+    pub fn rolling(&self) -> f32 {
+        self.since
+    }
+
     pub fn nodes(&self) -> (usize, usize) {
         (self.across, self.along)
     }
@@ -580,41 +667,11 @@ impl Water {
                     - self.height[self.at_node(i, j.saturating_sub(1))])
                     / (self.span(j, self.along) * self.step);
 
-                // the slope the grid knows about, roughened by the ripples it
-                // does not: six waves, each going its own way at its own
-                // speed, so the detail neither tiles nor marches.
-                let slope = vec3(-along_x, 1.0, -along_z).normalize();
-                let mut fine = Vec3::ZERO;
-
-                for (angle, wavenumber, speed, steep) in CHOPS {
-                    let (sin, cos) = angle.sin_cos();
-                    // across the crests and along them, which are the two
-                    // directions this wave has anything to say about
-                    let across = x * cos + z * sin;
-                    let along = z * cos - x * sin;
-
-                    // **The crest wanders along its own length.** Six straight
-                    // plane waves summed are corduroy whichever way they are
-                    // aimed, because the strongest one is a third of the
-                    // amplitude and its crests are lines. Bending each crest
-                    // by a slow wave along itself is what makes chop out of
-                    // them, and is what `garden::mottle` does to a rock.
-                    let wander = along * wavenumber * WANDERS;
-                    let phase = across * wavenumber + self.since * speed + BENDS * wander.sin();
-
-                    // the slope of that wave, which no longer points only the
-                    // way it travels: a bent crest leans along itself too.
-                    let lean = steep * phase.cos();
-                    let sideways = lean * BENDS * WANDERS * wander.cos();
-
-                    fine += vec3(
-                        -(cos * lean - sin * sideways),
-                        0.0,
-                        -(sin * lean + cos * sideways),
-                    );
-                }
-
-                let normal = (slope + fine * self.chop).normalize();
+                // the slope the grid knows about, and nothing finer. The
+                // ripples the grid cannot hold are worked out where they are
+                // looked at rather than where the nodes happen to be, per
+                // spec 0160: see [`ripples`].
+                let normal = vec3(-along_x, 1.0, -along_z).normalize();
 
                 vertices.push(Vertex::new(
                     [x, up, z],
@@ -1454,6 +1511,108 @@ mod tests {
         );
     }
 
+    /// Spec 0160: a ripple smaller than the pixel looking at it is not
+    /// drawn.
+    ///
+    /// **Both ends and the order between them.** From 45 metres up
+    /// Elysium's crossing came out as chicken wire: a pixel covered five
+    /// centimetres of water and the finest of these waves is ten, so what
+    /// was drawn was the beat between the two. What a surface too far off
+    /// to resolve its own detail should read as is the mean, and the mean
+    /// of a ripple is flat.
+    #[test]
+    fn a_ripple_finer_than_the_eye_is_not_drawn() {
+        let since = 3.0;
+        let at: Vec<(f32, f32)> = (0..16)
+            .map(|n| (n as f32 * 0.37 - 3.0, n as f32 * -0.23 + 1.0))
+            .collect();
+
+        let steepest = |across: f32| {
+            at.iter()
+                .map(|(x, z)| ripples(*x, *z, since, across).length())
+                .fold(0.0_f32, f32::max)
+        };
+
+        // a pixel on a centimetre of water holds all six
+        let close = steepest(0.01);
+        assert!(
+            close > 0.2,
+            "the water is flat where it is looked at: {}",
+            close
+        );
+
+        // a pixel on half a metre of it holds none: the longest of the
+        // six is 86 centimetres, so half a metre is past Nyquist for
+        // every one of them
+        let far = steepest(0.5);
+        assert!(
+            far < 0.01,
+            "a ripple survived a pixel it cannot fit in: {}",
+            far
+        );
+
+        // and it goes away rather than stopping
+        let middling = steepest(0.1);
+        assert!(
+            middling < close && middling > far,
+            "the fade is a step: {} then {} then {}",
+            close,
+            middling,
+            far
+        );
+    }
+
+    /// Spec 0160: the shader's copy of the table is this table.
+    ///
+    /// **Two copies of one thing drift**, and these two cannot be
+    /// compared by running them: one is Rust and the other is a string
+    /// compiled in and handed to the card. So the string is read here and
+    /// the numbers in it are held against the numbers above, which is the
+    /// only check either of them gets that is not a picture.
+    #[test]
+    fn the_ripples_are_what_the_shader_draws() {
+        let shader = include_str!("../res/shaders/mesh.wgsl");
+        let table = shader
+            .split("const CHOPS: array<vec4<f32>, 6>")
+            .nth(1)
+            .expect("the shader has no chop table");
+        let said: Vec<Vec<f32>> = table
+            .split("vec4<f32>(")
+            .skip(1)
+            .take(CHOPS.len())
+            .map(|one| {
+                one.split(')')
+                    .next()
+                    .unwrap()
+                    .split(',')
+                    .filter_map(|number| number.trim().parse::<f32>().ok())
+                    .collect()
+            })
+            .collect();
+
+        assert_eq!(said.len(), CHOPS.len(), "the shader lost a ripple");
+
+        for (n, (angle, wavenumber, speed, steep)) in CHOPS.iter().enumerate() {
+            assert_eq!(
+                said[n],
+                vec![*angle, *wavenumber, *speed, *steep],
+                "ripple {} is not the ripple the shader draws",
+                n
+            );
+        }
+
+        for (name, ours) in [("BENDS", BENDS), ("WANDERS", WANDERS)] {
+            let said: f32 = shader
+                .split(&format!("const {}: f32 = ", name))
+                .nth(1)
+                .and_then(|rest| rest.split(';').next())
+                .and_then(|number| number.trim().parse().ok())
+                .unwrap_or_else(|| panic!("the shader has no {}", name));
+
+            assert_eq!(said, ours, "{} is not what the shader bends by", name);
+        }
+    }
+
     /// Spec 0043: no two of the chop's ripples line up, and none runs along an
     /// axis.
     ///
@@ -1554,18 +1713,26 @@ mod tests {
             );
         }
 
-        // and a different surface to look at
-        let turned = rough
-            .vertices
-            .iter()
-            .zip(plain.vertices.iter())
-            .filter(|(one, other)| one.normal != other.normal)
+        // **And the mesh is the same mesh either way**, per spec 0160.
+        // The chop used to be summed into these normals and is now worked
+        // out where it is looked at, so what the water hands the renderer
+        // is the grid and nothing else: a surface that came out as chop
+        // on a pool's 17 centimetre nodes and as a smooth sheet on
+        // Elysium's 2.3 metre ones.
+        for (one, other) in rough.vertices.iter().zip(plain.vertices.iter()) {
+            assert_eq!(one.normal, other.normal, "the chop is back in the mesh");
+        }
+
+        // and a different surface to look at, which is now [`ripples`]
+        // and is the thing the shader adds
+        let turned = (0..9)
+            .map(|n| ripples(n as f32 * 0.3 - 1.2, 0.4, water.rolling(), 0.0))
+            .filter(|fine| fine.length() > 0.02)
             .count();
         assert!(
-            turned > plain.vertices.len() / 2,
-            "the chop turned {} normals of {}",
-            turned,
-            plain.vertices.len()
+            turned > 4,
+            "the ripples are flat at {} of 9 places along the pool",
+            9 - turned
         );
 
         // every one of them still a unit, and the surface's own still broadly

@@ -129,7 +129,7 @@ impl Ripple {
 
 impl Game for Ripple {
     fn load(&mut self, renderer: &mut Renderer) {
-        self.surface = Some(renderer.add_water_mesh(&self.water.surface()));
+        self.surface = Some(renderer.add_water_mesh(&self.water.surface(), &self.water));
         self.ball_mesh = Some(renderer.add_mesh(&MeshData::sphere(24, 16)));
         self.cube = Some(renderer.add_mesh(&MeshData::cube()));
     }
@@ -137,7 +137,7 @@ impl Game for Ripple {
     /// The one place a mesh can be written over mid-game, per spec 0042.
     fn before_frame(&mut self, renderer: &mut Renderer) {
         if let Some(surface) = self.surface {
-            renderer.update_mesh(surface, &self.water.surface());
+            renderer.update_water_mesh(surface, &self.water.surface(), &self.water);
         }
     }
 
