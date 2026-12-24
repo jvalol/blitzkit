@@ -622,6 +622,23 @@ impl Load {
                 self.surface.1,
             ));
             lines.push(format!("gpu {}", gpu));
+
+            // and the work taken apart, per spec 0161. The example exists to
+            // show what a frame costs, and a frame that cannot say which of
+            // its three jobs is the dear one shows half of that.
+            if let (Some(work), Some(thinking), Some(describing), Some(submitting)) = (
+                self.costs.middle_ms(),
+                self.costs.update_middle_ms(),
+                self.costs.draw_middle_ms(),
+                self.costs.submit_middle_ms(),
+            ) {
+                let rest = (work - thinking - describing - submitting).max(0.0);
+
+                lines.push(format!(
+                    "of that: thinking {:.2}   describing {:.2}   submitting {:.2}   rest {:.2}",
+                    thinking, describing, submitting, rest
+                ));
+            }
         }
 
         lines.push(format!(
@@ -1050,6 +1067,9 @@ impl Game for Load {
         if ran {
             self.costs.saw(Frame {
                 seconds: renderer.work_seconds(),
+                update: renderer.update_seconds(),
+                draw: renderer.draw_seconds(),
+                submit: renderer.submit_seconds(),
                 between: renderer.frame_seconds(),
                 gpu: self.gpu,
                 drawn: counted.draws,

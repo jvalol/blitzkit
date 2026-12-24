@@ -86,6 +86,10 @@ pub struct Renderer {
     /// much of that was spent waiting for the display to hand back a surface.
     worked: f32,
     waited: f32,
+    /// The three jobs inside that work, told apart. Spec 0161.
+    updated: f32,
+    described: f32,
+    submitted: f32,
     /// And how long it was from the previous frame to this one, uncapped.
     took: f32,
     pipeline: wgpu::RenderPipeline,
@@ -1743,6 +1747,9 @@ impl Renderer {
             timing,
             worked: 0.0,
             waited: 0.0,
+            updated: 0.0,
+            described: 0.0,
+            submitted: 0.0,
             took: 0.0,
             pipeline,
             screen_buffer,
@@ -5176,12 +5183,46 @@ impl Renderer {
     /// end of the submit. That is what the engine costs to use, and it moves
     /// smoothly with the scene.
     pub fn worked(&mut self, seconds: f32) {
-        self.worked = (seconds - self.waited).max(0.0);
+        self.worked = without_the_wait(seconds, self.waited);
     }
 
     /// What that came to, with the wait for the display taken out of it.
     pub fn work_seconds(&self) -> f32 {
         self.worked
+    }
+
+    /// Told by the loop what each of the frame's three jobs came to, in
+    /// seconds: the game thinking, the game describing what to draw, and
+    /// the engine turning that into commands and submitting them. Spec 0161.
+    ///
+    /// **The submit has the wait for the display taken out of it**, the same
+    /// way [`Self::worked`] takes it off the whole. Acquiring the surface
+    /// blocks until the display is ready, that wait lands inside the render
+    /// call, and a part that kept it while the whole did not would be a part
+    /// bigger than its own total.
+    ///
+    /// Called after the render, because the wait it subtracts is measured
+    /// there.
+    pub fn parted(&mut self, update: f32, draw: f32, submit: f32) {
+        self.updated = update;
+        self.described = draw;
+        self.submitted = without_the_wait(submit, self.waited);
+    }
+
+    /// What the game's own thinking came to.
+    pub fn update_seconds(&self) -> f32 {
+        self.updated
+    }
+
+    /// What describing the scene came to.
+    pub fn draw_seconds(&self) -> f32 {
+        self.described
+    }
+
+    /// And what turning it into commands and submitting them came to, with
+    /// the wait for the display taken out.
+    pub fn submit_seconds(&self) -> f32 {
+        self.submitted
     }
 
     /// Told by the loop how long it has been since the previous frame, with
@@ -7990,6 +8031,15 @@ impl Frame<'_> {
     }
 }
 
+/// A part of a frame with the display's wait taken off it, never below
+/// nought. Spec 0161.
+///
+/// Its own function so the arithmetic can be tested without a device, the
+/// renderer being a thing no test here may build.
+pub fn without_the_wait(part: f32, waited: f32) -> f32 {
+    (part - waited).max(0.0)
+}
+
 fn multisampled(
     device: &wgpu::Device,
     width: u32,
@@ -10573,6 +10623,47 @@ mod asked {
             crate::cost::pass_name(crate::cost::OVER_CLOUD),
             crate::cost::pass_name(crate::cost::CLOUD),
             "the top rung is timed as part of the cloud pass"
+        );
+    }
+
+    /// Spec 0161: a part of a frame is reported with the display's wait
+    /// taken out of it, the same way the whole frame is, and never below
+    /// nought however long the wait was.
+    #[test]
+    fn the_submit_leaves_out_the_wait_for_the_display() {
+        assert!(
+            (crate::renderer::without_the_wait(0.0090, 0.0073) - 0.0017).abs() < 1e-6,
+            "nine milliseconds of submit with seven of it waiting is two of work"
+        );
+
+        assert_eq!(
+            crate::renderer::without_the_wait(0.0041, 0.0062),
+            0.0,
+            "a wait longer than the part it is inside leaves nought, not a \
+             negative millisecond on the plate"
+        );
+
+        assert_eq!(
+            crate::renderer::without_the_wait(0.0041, 0.0),
+            0.0041,
+            "with nothing waited for, the part is the whole of itself"
+        );
+    }
+
+    /// And both loops report the three, per spec 0161. The offscreen one is
+    /// where a frame is measured without a window over somebody's screen, so
+    /// a split only the window had would be a split nobody could read, and
+    /// an uninstrumented loop says nought rather than failing.
+    #[test]
+    fn both_loops_report_the_three_parts() {
+        let source = include_str!("../lib.rs");
+        let reported = source.matches(".parted(").count();
+
+        assert!(
+            reported >= 2,
+            "the frame's three parts are reported from {} place(s) in the \
+             loop file, and there are two loops in it",
+            reported
         );
     }
 

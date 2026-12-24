@@ -1343,6 +1343,13 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
 
         game.before_frame(&mut renderer);
         between_frames(&mut scene, &mut geometry, &mut text_renderer);
+
+        // The three jobs apart here as well as in the window's loop, per
+        // spec 0161. This is the loop a frame can be measured in without a
+        // window standing over somebody's screen, so a split that only the
+        // window had would be a split nobody could read.
+        let thinking = Instant::now();
+
         game.update(
             PICTURE_STEP,
             &mut geometry,
@@ -1350,9 +1357,14 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
             &sound_system,
         );
 
+        let thought = thinking.elapsed().as_secs_f32();
+        let describing = Instant::now();
         let mut camera = *renderer.camera();
         game.draw(&mut scene, &mut camera);
         renderer.set_camera(camera);
+
+        let described = describing.elapsed().as_secs_f32();
+        let submitting = Instant::now();
 
         // **Both draw every frame; only a film reads every frame back.**
         // Which is the whole difference between the two, and the reason
@@ -1384,11 +1396,14 @@ fn frames_of(mut game: Box<dyn Game>, wanted: Wanted, seconds: f32, played: Vec<
             renderer.drew(&scene, &geometry, &text_renderer);
         }
 
+        let submitted = submitting.elapsed().as_secs_f32();
+
         // **And nothing told about the step**, which offscreen would be
         // `PICTURE_STEP` and is a number this loop chose rather than one it
         // measured. Left alone, the plate reads it as nought, which is
         // what it is: there is no display out here to pace against.
         renderer.worked(began.elapsed().as_secs_f32());
+        renderer.parted(thought, described, submitted);
     }
 
     // The last frame is already drawn, so this only fetches it.
@@ -1925,9 +1940,19 @@ impl ApplicationHandler for App {
 
         match event {
             WindowEvent::RedrawRequested => {
+                // **The clock starts above `before_frame` and not below
+                // it.** Spec 0056 calls the work everything from the top of
+                // the frame, and the top of the frame is this call: a game
+                // uploads meshes and textures in it and xanadu records the
+                // last frame's cost in it. Started below, a window reported
+                // a smaller frame than the same scene offscreen, by however
+                // much the game did up here, and spec 0161's three parts
+                // showed the gap as two milliseconds that belonged to
+                // nobody.
+                let now = Instant::now();
+
                 self.game.before_frame(&mut running.renderer);
 
-                let now = Instant::now();
                 let since = (now - running.last_update).as_secs_f32();
                 let dt = clamp_delta_time(since);
                 running.last_update = now;
@@ -1951,25 +1976,40 @@ impl ApplicationHandler for App {
                     &mut running.text_renderer,
                 );
 
+                // and each of the three jobs apart, per spec 0161, because
+                // one number for all three can only say that something is
+                // slow. The order is the order they happen in; the submit's
+                // wait for the display comes off inside `parted`.
+                let thinking = Instant::now();
+
                 self.game.update(
                     dt,
                     &mut running.geometry,
                     &mut running.text_renderer,
                     &running.sound_system,
                 );
+
+                let thought = thinking.elapsed().as_secs_f32();
+                let describing = Instant::now();
                 let mut camera = *running.renderer.camera();
                 self.game.draw(&mut running.scene, &mut camera);
                 running.renderer.set_camera(camera);
 
+                let described = describing.elapsed().as_secs_f32();
+                let submitting = Instant::now();
+
                 running
                     .renderer
                     .render(&running.scene, &running.geometry, &running.text_renderer);
+
+                let submitted = submitting.elapsed().as_secs_f32();
 
                 // what the frame's own work came to, which is not the same as
                 // the time from one frame to the next. Spec 0056: on a
                 // machine that paces redraws to the display, the gap between
                 // frames is the display's and the work is the engine's.
                 running.renderer.worked(now.elapsed().as_secs_f32());
+                running.renderer.parted(thought, described, submitted);
             }
             WindowEvent::KeyboardInput {
                 event:

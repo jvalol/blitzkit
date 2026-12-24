@@ -99,6 +99,13 @@ pub struct Frame {
     /// overruns a frame. Kept beside the work rather than instead of it,
     /// because what a person feels is this one.
     pub between: f32,
+    /// The three jobs inside that work, told apart: the game thinking, the
+    /// game describing what to draw, and the engine submitting it with the
+    /// display's wait taken off. Spec 0161. They add up to `seconds` bar the
+    /// loop's own housekeeping between them.
+    pub update: f32,
+    pub draw: f32,
+    pub submit: f32,
     /// What the GPU itself took, where the device will say. See
     /// [`crate::renderer::Renderer::gpu_seconds`].
     pub gpu: Option<f32>,
@@ -197,6 +204,25 @@ impl Costs {
         self.frames.iter().any(|frame| frame.gpu.is_some())
     }
 
+    /// The middle of each of the three jobs over the window, in
+    /// milliseconds. Spec 0161.
+    ///
+    /// Middles rather than tails, because these are read against each other
+    /// rather than against a budget: what is wanted from them is which of
+    /// the three is the big one, and three tails from three different frames
+    /// answer that question about no frame that ran.
+    pub fn update_middle_ms(&self) -> Option<f32> {
+        sorted_at(self.frames.iter().map(|frame| frame.update).collect(), 0.5)
+    }
+
+    pub fn draw_middle_ms(&self) -> Option<f32> {
+        sorted_at(self.frames.iter().map(|frame| frame.draw).collect(), 0.5)
+    }
+
+    pub fn submit_middle_ms(&self) -> Option<f32> {
+        sorted_at(self.frames.iter().map(|frame| frame.submit).collect(), 0.5)
+    }
+
     fn at_ms(&self, through: f32) -> Option<f32> {
         sorted_at(
             self.frames.iter().map(|frame| frame.seconds).collect(),
@@ -240,6 +266,76 @@ mod tests {
             seconds,
             ..Default::default()
         }
+    }
+
+    /// Spec 0161: the three parts of a window each have a middle, and a
+    /// window with nothing in it has none of them rather than a nought.
+    #[test]
+    fn the_middle_of_each_part_is_there_once_frames_are() {
+        let mut costs = Costs::new();
+
+        assert_eq!(costs.update_middle_ms(), None, "an empty window");
+        assert_eq!(costs.draw_middle_ms(), None, "an empty window");
+        assert_eq!(costs.submit_middle_ms(), None, "an empty window");
+
+        for _ in 0..9 {
+            costs.saw(Frame {
+                seconds: 0.0152,
+                update: 0.0091,
+                draw: 0.0042,
+                submit: 0.0017,
+                ..Default::default()
+            });
+        }
+
+        let parts = [
+            ("update", costs.update_middle_ms(), 9.1),
+            ("draw", costs.draw_middle_ms(), 4.2),
+            ("submit", costs.submit_middle_ms(), 1.7),
+        ];
+
+        for (called, got, want) in parts {
+            let got = got.unwrap_or_else(|| panic!("{} over nine frames", called));
+
+            assert!(
+                (got - want).abs() < 0.01,
+                "{} reads {} and the frames said {}",
+                called,
+                got,
+                want
+            );
+        }
+    }
+
+    /// And they add up to the frame, which is what makes them a split of it
+    /// rather than three more numbers beside it. Spec 0161.
+    #[test]
+    fn the_three_parts_add_up_to_the_frame() {
+        let mut costs = Costs::new();
+
+        for _ in 0..5 {
+            costs.saw(Frame {
+                seconds: 0.0152,
+                update: 0.0091,
+                draw: 0.0042,
+                submit: 0.0017,
+                ..Default::default()
+            });
+        }
+
+        let whole = costs.middle_ms().expect("five frames");
+        let parts = costs.update_middle_ms().expect("five frames")
+            + costs.draw_middle_ms().expect("five frames")
+            + costs.submit_middle_ms().expect("five frames");
+
+        // a fifth of a millisecond, which is the loop's own housekeeping
+        // between the three calls and not a part going missing
+        assert!(
+            (whole - parts).abs() < 0.2,
+            "the frame reads {} and its parts come to {}",
+            whole,
+            parts
+        );
     }
 
     /// Spec 0056: one slow frame moves the tail and leaves the middle alone,
