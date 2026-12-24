@@ -65,6 +65,31 @@ fills half a frame read 2.41, 2.47 and 2.47 milliseconds of GPU against
 - Elysium's crossing has ripples at your feet that fade to a mirror at
   its far end. — xanadu's spec 0344: `./stand --layer 1 --go elysium --sky fair`
 
+## What it cost the browser, and the fix
+
+The first cut asked the two derivatives after the early return that
+answers water with no chop. On this machine that is a shader naga
+compiles and a window that looks right. In a browser it is not a
+shader at all: Tint holds WGSL to its own rule, that a derivative may
+only be asked where every fragment of the quad is going to ask it, and
+refuses the module outright with `'dpdy' must only be called from
+uniform control flow`. A refused module is every mesh pipeline invalid,
+and the arcadium page at the site went black. Jake found it by opening
+the page: *it lands on a black screen*.
+
+The derivatives are taken at the top of `chopped` now, before anything
+has branched, which costs a fragment of still water two instructions it
+throws away.
+
+- No derivative in the mesh shader is asked after its function has
+  branched. — `renderer::tests::no_derivative_in_the_mesh_shader_is_asked_after_a_branch`
+
+Naga has no check to lend here: it validates the shipped shader and the
+fixed one alike, with every validation flag and capability turned on.
+The test reads the file instead, which catches a derivative inside a
+block and a derivative after one. A derivative in a function called
+from a branch is still refused by a browser and still invisible here.
+
 ## Out of scope
 
 **The height.** The chop is shading and nothing floats on it, which is

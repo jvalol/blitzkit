@@ -8600,6 +8600,61 @@ pub struct Counted {
 mod tests {
     use super::*;
 
+    /// Every derivative in the mesh shader is asked before its function
+    /// has branched.
+    ///
+    /// **A browser refuses what this machine compiles.** `dpdx` and
+    /// `dpdy` are the difference across a quad of neighbouring
+    /// fragments, so they may only be asked where every fragment of
+    /// that quad is going to ask them. Naga, which is what runs here,
+    /// takes one anywhere; Tint, which is what Chrome and Edge run,
+    /// refuses the whole module for it, and a refused module is every
+    /// mesh pipeline invalid and a black page. Spec 0160 put one after
+    /// an early return and that is exactly what shipped.
+    ///
+    /// Three things make a derivative unsafe and this reads two of
+    /// them: sitting inside a block, and sitting after one or after a
+    /// return that some fragments took. The third is being in a
+    /// function that is itself called from a branch, which no reading
+    /// of this file can see. Naga has no check to borrow here: it
+    /// validates both the shipped shader and the fixed one without a
+    /// word.
+    #[test]
+    fn no_derivative_in_the_mesh_shader_is_asked_after_a_branch() {
+        let source = mesh_source(4);
+        let mut depth = 0i32;
+        let mut branched = false;
+
+        for (number, line) in source.lines().enumerate() {
+            let trimmed = line.trim();
+
+            if depth == 0 {
+                branched = false;
+            }
+
+            if (line.contains("dpdx(") || line.contains("dpdy(")) && (depth != 1 || branched) {
+                panic!(
+                    "mesh.wgsl line {} asks a derivative {} braces deep{}, and a browser \
+                     takes one only before its function branches: {}",
+                    number + 1,
+                    depth,
+                    if branched { " after a branch" } else { "" },
+                    trimmed
+                );
+            }
+
+            let opens = line.matches('{').count() as i32;
+
+            if depth >= 1
+                && (opens > 0 || (trimmed.starts_with("return") && trimmed.ends_with(';')))
+            {
+                branched = true;
+            }
+
+            depth += opens - line.matches('}').count() as i32;
+        }
+    }
+
     /// Spec 0116: a texel is sampled more than once.
     ///
     /// **A field nobody had named.** The sampler was trilinear from spec

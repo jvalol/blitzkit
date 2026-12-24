@@ -1870,16 +1870,25 @@ fn ripples(at: vec3<f32>, since: f32, across: f32) -> vec3<f32> {
 fn chopped(in: VertexOutput) -> vec3<f32> {
     let normal = normalize(in.normal);
 
-    if in.chop.x <= 0.0 {
-        return normal;
-    }
-
     // how much water one pixel of this one covers, which is what says
-    // which of the six waves can be drawn at all
+    // which of the six waves can be drawn at all.
+    //
+    // **Taken before the water is asked whether it has a chop**, and
+    // not after. A derivative is the difference across a quad of
+    // fragments and it may only be asked where every fragment of that
+    // quad asks it, so a `dpdx` inside the branch below is a shader
+    // Tint refuses outright: `'dpdy' must only be called from uniform
+    // control flow`. Naga on this machine compiles it and the window
+    // looks right, which is how it shipped and left the browser build
+    // a black screen, every mesh pipeline in it invalid.
     let across = max(
         length(dpdx(in.world_position)),
         length(dpdy(in.world_position)),
     );
+
+    if in.chop.x <= 0.0 {
+        return normal;
+    }
 
     return normalize(
         normal + ripples(in.world_position, in.chop.y, across) * in.chop.x
