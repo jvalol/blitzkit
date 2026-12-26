@@ -134,11 +134,19 @@ The fire itself, which needs a GPU: that it reads as fire, that the puffing
 is a billow and not a strobe, and that nothing of it is drawn over what
 stands in front of it.
 
+That a tongue stands over its own root. A plume opens out as it rises and
+the field is read at a place divided by how far it has opened, which is what
+draws that spreading. Along a fire's length nothing spreads: a trench is as
+long at the top of the flame as at the bottom, and dividing there rakes the
+pattern out from the middle by more the further out it is. Only what is out
+past the end of the line opens now.
+
 That no edge of the box shows in it. There is no number for this: what it
 looks like is a straight line across the top of a flame or a wedge off the
 corner of one, and whether the fade has got rid of it is a thing to look at.
-xanadu's hall holds the one case where it was plain enough to see from the
-far end of a room, as a reference picture.
+xanadu's hall holds the cases where these were plain enough to see from the
+far end of a room, as two reference pictures: one down the trench and one
+across it, the second of which exists because the raking is invisible end on.
 
 ## What this does not do
 

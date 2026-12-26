@@ -359,10 +359,24 @@ fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: 
     // end to end. Taking the length back off leaves the round part of
     // the box, which is what every fire's field was read against
     // before there were any long ones.
+    //
+    // **And opened out across the fire, not along it.** A plume
+    // spreads as it rises, and dividing the place it is read at by
+    // how far it has spread is what draws that. Along a fire with a
+    // length there is nothing to spread: the trench is as long at the
+    // top of the flame as at the bottom. Dividing there instead rakes
+    // the whole pattern out from the middle as it climbs, by more the
+    // further out it is, which at seven metres from the middle is a
+    // flame whose tongues lie over almost flat. Jake, on the second
+    // clip: the tops of the flames veer sharp right. So the along
+    // part is carried straight up and only what is out past the end
+    // of the line opens, which is the round cap and behaves as a
+    // round fire's whole width does.
     let turn = 3.6 / max(half.x - long, 0.05);
     let opens = wide_at(high, across, tall) / max(across, 0.01);
+    let out_along = sign(q.x) * max(abs(q.x) - long, 0.0);
     let carried = vec3<f32>(
-        q.x * turn / opens,
+        (down + out_along / opens) * turn,
         // half, so a tongue of flame is twice as long as it is wide.
         // A half of a whole turn is still a whole number of the
         // field's own cells, so this costs nothing at the wrap.
