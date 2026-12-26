@@ -80,6 +80,16 @@ burning base stood in for by the round pan that needs the same reach of air,
 so a trench's `D` holds near its own width however far it runs, and the
 kilowatts a game gives it is the heat it gives. A fire with no length is a
 round pan, and is drawn exactly as it was before there were any long ones.
+Along a fire that has one, what is fed least burns lowest and narrowest: the
+root of a flame is steady, which over half a metre of hearth is right and
+over fifteen metres draws a bar of light.
+
+**Nothing of a fire touches the wall of its box.** The box is how a fire is
+drawn and not a thing anybody should see, and a field still burning when it
+reaches the wall shows the wall: a straight edge across the top of a flame,
+a wedge sliced off the corner of one. The field is faded out over the last
+part of the way to each wall, the floor excepted, since a fire stands on its
+base. A tongue that wanted to go further is cut short, which nobody can tell.
 
 ## Acceptance criteria
 
@@ -113,12 +123,22 @@ round pan, and is drawn exactly as it was before there were any long ones.
   length. `renderer::flame::tests::a_fire_s_own_three_are_square`
 - A fire with a length burns down the whole of it.
   `renderer::asked::a_fire_with_a_length_burns_down_it`
+- A fire is drawn where the fire is and nowhere else in the room.
+  `renderer::asked::a_fire_is_drawn_where_the_fire_is`
+- What stands in front of a fire hides it.
+  `renderer::asked::a_wall_in_front_of_a_fire_hides_it`
 
 ## Verified by hand
 
 The fire itself, which needs a GPU: that it reads as fire, that the puffing
 is a billow and not a strobe, and that nothing of it is drawn over what
 stands in front of it.
+
+That no edge of the box shows in it. There is no number for this: what it
+looks like is a straight line across the top of a flame or a wedge off the
+corner of one, and whether the fade has got rid of it is a thing to look at.
+xanadu's hall holds the one case where it was plain enough to see from the
+far end of a room, as a reference picture.
 
 ## What this does not do
 

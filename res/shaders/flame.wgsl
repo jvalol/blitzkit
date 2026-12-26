@@ -59,7 +59,10 @@ const SOOTY: f32 = 9.0;
 const PUFF_CELL: f32 = 3.0;
 // and how far down a fire with a length may fall where it is fed
 // least, as a share of what it stands where it is fed most
-const FED_LOW: f32 = 0.6;
+const FED_LOW: f32 = 0.45;
+// How far out to the wall of the box the field burns at its own
+// strength before it is faded off, as a share of the way there
+const FADES_AT: f32 = 0.84;
 const TAU: f32 = 6.2831855;
 
 struct Out {
@@ -317,6 +320,14 @@ fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: 
         long > 0.0,
     );
     let tall = max(burn.w, 0.001) * fed;
+    // **And narrower there as well as lower.** Scaling the height
+    // alone left the bed of it one unbroken slab, because a fire is
+    // its own width at the bottom whatever it stands: fifteen metres
+    // of that is the amorphous thing that glows. Narrowed with it,
+    // the poorly fed stretches are a low flame in the middle of the
+    // trench with the coals showing either side, which is what the
+    // gaps between the logs look like.
+    let across = max(half.w, 0.001) * fed;
 
     // **When this gas left the base**, which is the clock less how long
     // it takes to get up here. Everything else is read against it.
@@ -349,7 +360,7 @@ fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: 
     // the box, which is what every fire's field was read against
     // before there were any long ones.
     let turn = 3.6 / max(half.x - long, 0.05);
-    let opens = wide_at(high, half.w, tall) / max(half.w, 0.01);
+    let opens = wide_at(high, across, tall) / max(across, 0.01);
     let carried = vec3<f32>(
         q.x * turn / opens,
         // half, so a tongue of flame is twice as long as it is wide.
@@ -365,7 +376,7 @@ fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: 
     let torn = 0.55 + 1.5 * clamp(high / tall, 0.0, 1.4);
 
     // the plume's own width, breathing with the puff
-    let wide = wide_at(high, half.w, tall) * 0.5 * (1.0 + 0.3 * puff);
+    let wide = wide_at(high, across, tall) * 0.5 * (1.0 + 0.3 * puff);
     let edge = 1.0 - smoothstep(wide * 0.7, wide * 1.15, r);
 
     // and the tip, where the flame is there and gone: Heskestad's
@@ -373,7 +384,32 @@ fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: 
     // rather than stopping at it
     let tip = 1.0 - smoothstep(0.4, 1.3, (high / tall) - broke * torn * 0.7);
 
-    return clamp(edge * tip * (1.0 + broke * torn * 1.5) - 0.1, 0.0, 1.0);
+    // **Nothing may touch the wall of the box.** A box is how a fire
+    // is drawn and not a thing anybody should see, and where the
+    // field is still burning when it gets to the wall, the wall is
+    // exactly what you see: a straight edge across the top of a
+    // flame, and a wedge sliced off the corner of one. So it is faded
+    // out over the last part of the way to each wall. A tongue that
+    // wanted to go further is cut short, which nobody can tell, where
+    // a straight line in a fire is the first thing anybody sees.
+    //
+    // The floor is not one of the walls: a fire stands on its base.
+    // **A share of the round part of the box and not of the whole of
+    // it.** Along a fire with a length the box is as long as the fire,
+    // and a sixth of that is a metre and a quarter of dead trench at
+    // each end: from the door of the hall the near three metres of it
+    // were bare coals. The margin is the one a round fire gets, in
+    // metres, wherever the wall happens to be.
+    let margin = max(half.x - long, 0.05) * (1.0 - FADES_AT);
+    let wall = min(
+        1.0 - smoothstep(half.x - margin, half.x, abs(q.x)),
+        min(
+            1.0 - smoothstep(FADES_AT, 1.0, abs(q.z) / max(half.z, 1e-3)),
+            1.0 - smoothstep(FADES_AT, 1.0, high / max(2.0 * half.y, 1e-3)),
+        ),
+    );
+
+    return clamp(wall * edge * tip * (1.0 + broke * torn * 1.5) - 0.1, 0.0, 1.0);
 }
 
 @fragment
