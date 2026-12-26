@@ -11,6 +11,7 @@ pub mod cloud;
 pub mod coplanar;
 mod culling;
 pub mod depth;
+pub mod flame;
 mod hidden;
 pub mod outline;
 pub mod render_text;
@@ -328,6 +329,11 @@ pub struct Renderer {
     /// buffer of boxes that every such surface in a frame shares.
     lens_pipeline: wgpu::RenderPipeline,
     lens_buffer: wgpu::Buffer,
+    /// Spec 0166's fire: the pass, what this frame's fires are, and the
+    /// colours they are drawn out of, which are worked out once.
+    flame_pipeline: wgpu::RenderPipeline,
+    flame_buffer: wgpu::Buffer,
+    fire_bind_group: wgpu::BindGroup,
     seen_buffer: wgpu::Buffer,
     trace_bind_group: wgpu::BindGroup,
     /// Kept so the group above can be made again, which spec 0107 needs
@@ -1685,6 +1691,18 @@ impl Renderer {
         );
 
         let lens_buffer = create_buffer(&device, 0, wgpu::BufferUsages::VERTEX);
+        let fire_layout = create_fire_layout(&device);
+        let fire_bind_group = fire_group(&device, &fire_layout);
+        let flame_pipeline = create_flame_pipeline(
+            &device,
+            drawn,
+            &camera_bind_group_layout,
+            &fire_layout,
+            depth::mesh_primitive_state(),
+            depth::read_only_state(),
+            samples,
+        );
+        let flame_buffer = create_buffer(&device, 0, wgpu::BufferUsages::VERTEX);
 
         // and twice more again for water, per spec 0075, which is the same
         // pass in every way but its fragment stage. A mesh handed over by
@@ -1803,6 +1821,9 @@ impl Renderer {
             glass_buffer,
             lens_pipeline,
             lens_buffer,
+            flame_pipeline,
+            flame_buffer,
+            fire_bind_group,
             seen_buffer,
             trace_bind_group,
             trace_layout,
@@ -4853,6 +4874,50 @@ impl Renderer {
             }
         }
 
+        // and spec 0166's fires, after everything in the room that has a
+        // surface, because a fire is a body with the room showing
+        // through it and what is behind it has to be there to show
+        // through.
+        let flames = self.upload_flames(scene);
+
+        if flames > 0 {
+            let (into, onto) = match &self.colour {
+                Some(many) => (many, Some(view)),
+                None => (view, None),
+            };
+            let mut flame_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Flame Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: into,
+                    depth_slice: None,
+                    resolve_target: onto,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                // read only, so what stands in front of a fire hides it
+                // and the pass writes no depth of its own: a fire has
+                // no surface for anything to be in front of
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.view,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: timing_writes(&mut self.timing, crate::cost::FLAME),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            flame_pass.set_pipeline(&self.flame_pipeline);
+            flame_pass.set_bind_group(0, &self.camera_bind_group, &[0]);
+            flame_pass.set_bind_group(1, &self.fire_bind_group, &[]);
+            flame_pass.set_vertex_buffer(0, self.flame_buffer.slice(..));
+            // the twelve triangles of the box, built in the vertex
+            // stage, so a fire needs no mesh of the game's
+            flame_pass.draw(0..36, 0..flames);
+        }
+
         // and spec 0155's weather, last of everything that writes colour
         // in the world, because the march reads the depth the rest of it
         // left behind and lays the cloud over what they drew.
@@ -6340,6 +6405,63 @@ impl Renderer {
         used as u32
     }
 
+    /// Where this frame's fires stand, and what each is doing. Spec
+    /// 0166.
+    ///
+    /// The box each is drawn in, how often it puffs and how tall it
+    /// stands are worked out here rather than in the shader, those
+    /// being the correlations `renderer::flame` holds the tests for.
+    fn upload_flames(&mut self, scene: &Scene) -> u32 {
+        let burning: Vec<Burning> = scene
+            .flames()
+            .map(|one| {
+                let half = flame::box_of(one.across, one.kilowatts);
+                let at = one.at - self.camera.position;
+                // wrapped, and the field's own scale with it: see
+                // `flame::turns_in`, which is where the two are chosen
+                // together so that nothing jumps when they come round
+                let (period, scale) = flame::turns_in(one.across);
+
+                Burning {
+                    at: [at.x, at.y, at.z, flame::wrapped(one.since, period)],
+                    half: [half.x, half.y, half.z, one.across],
+                    burn: [
+                        one.kilowatts,
+                        one.soot.clamp(0.0, 1.0),
+                        flame::puffs_at(one.across),
+                        flame::tall_of(one.across, one.kilowatts),
+                    ],
+                    wind: [one.wind.x, one.wind.y, one.wind.z, scale],
+                    // the two powers of the fire's own heat that
+                    // McCaffrey's correlations are written against,
+                    // worked out here rather than at every step of
+                    // every ray: they are the same all through one
+                    // fire, and a `pow` is not cheap
+                    fuel: [
+                        one.kilowatts.max(0.001).powf(0.4),
+                        one.kilowatts.max(0.001).powf(0.2),
+                        0.0,
+                        0.0,
+                    ],
+                }
+            })
+            .collect();
+
+        if burning.is_empty() {
+            return 0;
+        }
+
+        let bytes: &[u8] = bytemuck::cast_slice(&burning);
+
+        if bytes.len() as u64 > self.flame_buffer.size() {
+            self.flame_buffer = create_buffer_init(&self.device, bytes, wgpu::BufferUsages::VERTEX);
+        } else {
+            self.queue.write_buffer(&self.flame_buffer, 0, bytes);
+        }
+
+        burning.len() as u32
+    }
+
     /// Where this frame's lenses stand, written the way the glass is.
     fn upload_lenses(&mut self, scene: &Scene) -> u32 {
         let instances: Vec<Instance> = scene
@@ -7569,6 +7691,151 @@ pub(crate) fn trace_source() -> String {
 
 /// Spec 0098's pipeline. Its own, because it shares no bind group with the
 /// mesh pass and no stage with it either.
+/// What every fire of a frame is drawn out of: the two temperatures the
+/// table runs between, how bright a metre of the hottest gas is, and the
+/// table itself. Spec 0166.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct Fired {
+    how: [f32; 4],
+    shades: [[f32; 4]; flame::SHADES],
+}
+
+/// How bright a metre of the hottest gas a wood fire runs is, on the
+/// screen, where one is white.
+///
+/// **The one number here nobody measured.** Everything else about a
+/// fire's light comes out of Planck's law; this is the exposure, which
+/// is a question about the screen and not about the fire. Six, because
+/// a hearth fire is the brightest thing in a dark room and its root
+/// should be past white rather than at it.
+const BRIGHT: f32 = 6.0;
+
+/// Where this frame's fires stand, and how each is burning.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct Burning {
+    at: [f32; 4],
+    half: [f32; 4],
+    burn: [f32; 4],
+    wind: [f32; 4],
+    fuel: [f32; 4],
+}
+
+impl Burning {
+    const DESC: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Burning>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x4,
+            1 => Float32x4,
+            2 => Float32x4,
+            3 => Float32x4,
+            4 => Float32x4,
+        ],
+    };
+}
+
+fn create_fire_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Fire Bind Group Layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// The colours, written once: they are the same every frame and in
+/// every game, being a property of hot soot rather than of a scene.
+fn fire_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
+    let mut fired = Fired {
+        how: [flame::AMBIENT, flame::HOTTEST_FIRE, BRIGHT, 0.0],
+        shades: [[0.0; 4]; flame::SHADES],
+    };
+
+    for (slot, shade) in flame::table().into_iter().enumerate() {
+        fired.shades[slot] = shade;
+    }
+
+    let buffer = wgpu::util::DeviceExt::create_buffer_init(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some("Fire"),
+            contents: bytemuck::bytes_of(&fired),
+            usage: wgpu::BufferUsages::UNIFORM,
+        },
+    );
+
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Fire Bind Group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    })
+}
+
+fn create_flame_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    camera: &wgpu::BindGroupLayout,
+    fire: &wgpu::BindGroupLayout,
+    primitive: wgpu::PrimitiveState,
+    depth_stencil: wgpu::DepthStencilState,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Flame Shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("../../res/shaders/flame.wgsl").into()),
+    });
+
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Flame Pipeline Layout"),
+        bind_group_layouts: &[Some(camera), Some(fire)],
+        immediate_size: 0,
+    });
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Flame Pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(Burning::DESC)],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                // premultiplied, per the shader: a fire adds its own
+                // light to what is behind it and takes some of theirs
+                // out with its soot
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive,
+        depth_stencil: Some(depth_stencil),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 fn create_lens_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
@@ -11925,6 +12192,159 @@ mod asked {
              at nothing the sky behind the cloud is being thrown away",
             got,
             bare
+        );
+    }
+
+    /// Spec 0166: a fire is drawn where the fire is, and nowhere else.
+    ///
+    /// **A drawing test and not an arithmetic one**, because what this
+    /// holds is the pass: that the box is wound the way the cull
+    /// expects, that the instance reaches the shader, and that what
+    /// comes out the other end is light added to the room rather than
+    /// a black box over it. All of that is invisible to
+    /// `renderer::flame`'s own tests, and all of it was wrong once.
+    #[test]
+    fn a_fire_is_drawn_where_the_fire_is() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(64, 64)) else {
+            return;
+        };
+
+        let up = [0.0, 1.0, 0.0];
+        let wall = crate::mesh::MeshData::new(
+            vec![
+                crate::mesh::Vertex::new([-4.0, -4.0, -3.0], up, [0.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, -4.0, -3.0], up, [1.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, 4.0, -3.0], up, [1.0, 0.0]),
+                crate::mesh::Vertex::new([-4.0, 4.0, -3.0], up, [0.0, 0.0]),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+        let behind = renderer.add_mesh(&wall);
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let shot = |renderer: &mut Renderer, lit: bool| {
+            let mut scene = Scene::new();
+            scene.light.intensity = 0.0;
+            scene.light.ambient = glam::Vec3::splat(0.25);
+            scene.backdrop(behind, TextureId::WHITE, glam::Vec4::ONE, 32.0);
+
+            if lit {
+                scene.push_flame(scene::Flame {
+                    // a hand's width under the middle of the frame, so
+                    // the flame stands up through it
+                    at: glam::vec3(0.0, -0.45, -2.0),
+                    across: 0.3,
+                    kilowatts: 120.0,
+                    since: 3.0,
+                    soot: 0.4,
+                    wind: glam::Vec3::ZERO,
+                });
+            }
+
+            renderer.picture(&scene, &geometry, &text).pixels
+        };
+
+        let bare = shot(&mut renderer, false);
+        let burning = shot(&mut renderer, true);
+
+        let at = |x: usize, y: usize| (y * 64 + x) * 4;
+        let middle = at(32, 30);
+        let corner = at(2, 2);
+
+        assert!(
+            burning[middle] > bare[middle] + 20,
+            "the fire read {} where the wall behind it reads {}",
+            burning[middle],
+            bare[middle]
+        );
+        assert!(
+            burning[middle] > burning[middle + 2] + 20,
+            "the fire came out {} red and {} blue, which is not a fire",
+            burning[middle],
+            burning[middle + 2]
+        );
+        assert_eq!(
+            [burning[corner], burning[corner + 1], burning[corner + 2]],
+            [bare[corner], bare[corner + 1], bare[corner + 2]],
+            "the corner of the room changed, so the fire is drawn where it is not"
+        );
+    }
+
+    /// Spec 0166: what stands in front of a fire hides it.
+    #[test]
+    fn a_wall_in_front_of_a_fire_hides_it() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(64, 64)) else {
+            return;
+        };
+
+        let up = [0.0, 1.0, 0.0];
+        let wall = |z: f32| {
+            crate::mesh::MeshData::new(
+                vec![
+                    crate::mesh::Vertex::new([-4.0, -4.0, z], up, [0.0, 1.0]),
+                    crate::mesh::Vertex::new([4.0, -4.0, z], up, [1.0, 1.0]),
+                    crate::mesh::Vertex::new([4.0, 4.0, z], up, [1.0, 0.0]),
+                    crate::mesh::Vertex::new([-4.0, 4.0, z], up, [0.0, 0.0]),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            )
+        };
+        let behind = renderer.add_mesh(&wall(-3.0));
+        let across = renderer.add_mesh(&wall(-1.0));
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let shot = |renderer: &mut Renderer, shut: bool| {
+            let mut scene = Scene::new();
+            scene.light.intensity = 0.0;
+            scene.light.ambient = glam::Vec3::splat(0.25);
+            scene.backdrop(behind, TextureId::WHITE, glam::Vec4::ONE, 32.0);
+            scene.push_flame(scene::Flame {
+                at: glam::vec3(0.0, -0.45, -2.0),
+                across: 0.3,
+                kilowatts: 120.0,
+                since: 3.0,
+                soot: 0.4,
+                wind: glam::Vec3::ZERO,
+            });
+
+            if shut {
+                scene.push_colored(
+                    across,
+                    &crate::mesh::Transform::default(),
+                    glam::vec4(0.0, 0.0, 1.0, 1.0),
+                );
+            }
+
+            renderer.picture(&scene, &geometry, &text).pixels
+        };
+
+        let open = shot(&mut renderer, false);
+        let shut = shot(&mut renderer, true);
+        let at = (30 * 64 + 32) * 4;
+
+        assert!(
+            open[at] > open[at + 2],
+            "the fire alone came out {} red and {} blue",
+            open[at],
+            open[at + 2]
+        );
+        assert!(
+            shut[at + 2] > shut[at],
+            "through a wall in front of it the fire still reads {} red to {} blue",
+            shut[at],
+            shut[at + 2]
         );
     }
 

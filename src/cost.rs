@@ -54,10 +54,15 @@ pub const GLASS: usize = TARGET + 1;
 /// ms from the top of its bridge, and nobody had measured them. A tracer
 /// is the same shape of thing. It gets a column before it gets a room.
 pub const LENS: usize = GLASS + 1;
+/// Spec 0166's fires, which are marched: the cost of one is the pixels
+/// it covers times how deep the box is, and neither of those is a
+/// number a game can see. Its own slot so that a room with a hearth in
+/// it can be told from a room without one.
+pub const FLAME: usize = LENS + 1;
 /// How many slots there are, which is two queries each.
 /// Spec 0155's weather, which is the last thing to write colour in the
 /// world and so the last slot here.
-pub const CLOUD: usize = LENS + 1;
+pub const CLOUD: usize = FLAME + 1;
 /// Laying spec 0164's march back over the frame, which is a pass of its
 /// own because the whole point of marching small is the trade between the
 /// two, and a trade read as one number says nothing.
@@ -78,6 +83,7 @@ pub fn pass_name(slot: usize) -> &'static str {
         TARGET => "target",
         GLASS => "glass",
         LENS => "lens",
+        FLAME => "fire",
         CLOUD => "cloud",
         LAID => "laying the cloud",
         OVER_CLOUD => "over the cloud",

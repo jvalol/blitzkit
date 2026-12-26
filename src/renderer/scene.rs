@@ -624,6 +624,7 @@ pub struct Scene {
     lenses: Vec<Lens>,
     /// at most one, per spec 0155
     clouds: Vec<Cloud>,
+    flames: Vec<Flame>,
     /// The ball of air this frame has, as its middle, its ground's reach
     /// and how far the air goes past that. Spec 0122.
     air_ball: Option<(Vec3, f32, f32)>,
@@ -808,6 +809,7 @@ impl Scene {
         self.glass.clear();
         self.lenses.clear();
         self.clouds.clear();
+        self.flames.clear();
         self.air_ball = None;
         self.air_about = None;
         self.backdrop = None;
@@ -1881,6 +1883,27 @@ impl Scene {
         }
     }
 
+    /// Puts a fire in the world. Spec 0166.
+    ///
+    /// **Up to [`crate::renderer::flame::MOST_FLAMES`] a frame.** Each
+    /// one is a box with a ray walked through it, so what this bounds
+    /// is the frame rather than the game's ambition.
+    ///
+    /// A fire with no power is held like any other and drawn as
+    /// nothing, there being no flame to draw.
+    pub fn push_flame(&mut self, flame: Flame) {
+        if self.flames.len() < crate::renderer::flame::MOST_FLAMES {
+            self.flames.push(flame);
+        }
+    }
+
+    /// The fires this frame is to be drawn with, those worth drawing.
+    pub fn flames(&self) -> impl Iterator<Item = &Flame> {
+        self.flames
+            .iter()
+            .filter(|one| one.kilowatts > 0.0 && one.across > 0.0)
+    }
+
     /// The clouds this frame is to be drawn with, those worth drawing.
     ///
     /// **Every one reads the field the first named.** A shader binds the
@@ -2355,6 +2378,33 @@ impl Mirror {
 /// accident.
 pub const MOST_CLOUDS: usize = 4;
 
+/// A fire with a body, per spec 0166.
+///
+/// **Two numbers say how big it is**, and everything the eye can
+/// measure follows from them by correlations measured on real fires:
+/// how tall it stands, how fast it puffs, how hot it is at a height
+/// and what colour that is. See `renderer::flame`.
+#[derive(Debug, Clone, Copy)]
+pub struct Flame {
+    /// The middle of the burning base, in the world.
+    pub at: Vec3,
+    /// How wide that base is, in metres. A candle is 0.01 and a hearth
+    /// fire about half a metre.
+    pub across: f32,
+    /// How much heat it gives, in kilowatts. A candle is 0.08, a waste
+    /// bin 60, a hearth fire 500 and a room fully alight 3000.
+    pub kilowatts: f32,
+    /// What the game's clock reads, in seconds, so the engine keeps no
+    /// clock of its own.
+    pub since: f32,
+    /// How much of its own light a metre of it takes out again: nought
+    /// is a clean gas flame and one is a sooty wood fire.
+    pub soot: f32,
+    /// Which way the air is moving past it and how fast, in metres a
+    /// second, which leans it and tears at the top of it.
+    pub wind: Vec3,
+}
+
 /// **One shell and every kind of cloud.** What makes a cloud flat or heaped
 /// or wispy is where in the shell it stands, so a game wanting sheets low
 /// down, cauliflower in the middle and wisps high up hands over one tall
@@ -2787,6 +2837,45 @@ impl Round {
 
 #[cfg(test)]
 mod tests {
+
+    /// Spec 0166: a frame takes only so many fires, and only the ones
+    /// worth drawing.
+    #[test]
+    fn a_frame_takes_only_so_many_flames() {
+        let mut scene = Scene::new();
+        let one = Flame {
+            at: Vec3::ZERO,
+            across: 0.3,
+            kilowatts: 120.0,
+            since: 0.0,
+            soot: 0.4,
+            wind: Vec3::ZERO,
+        };
+
+        for _ in 0..crate::renderer::flame::MOST_FLAMES * 3 {
+            scene.push_flame(one);
+        }
+
+        assert_eq!(
+            scene.flames().count(),
+            crate::renderer::flame::MOST_FLAMES,
+            "a frame took more fires than it has room for"
+        );
+
+        let mut scene = Scene::new();
+        scene.push_flame(Flame {
+            kilowatts: 0.0,
+            ..one
+        });
+        scene.push_flame(Flame { across: 0.0, ..one });
+        scene.push_flame(one);
+
+        assert_eq!(
+            scene.flames().count(),
+            1,
+            "a fire with no power or no width is being drawn"
+        );
+    }
     /// Spec 0153. A game asks for the wireframe each frame the way it pushes
     /// everything else, so a frame that stops asking stops tracing.
     #[test]
