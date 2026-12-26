@@ -6415,16 +6415,17 @@ impl Renderer {
         let burning: Vec<Burning> = scene
             .flames()
             .map(|one| {
-                let half = flame::box_of(one.across, one.kilowatts);
+                // the three it is drawn against, so a fire a kilometre
+                // round a globe rises out of its own ground rather than
+                // toward the world's north, and how far it runs along
+                // the first of them
+                let (across, up, ahead, long) = flame::frame_of(one.up, one.long);
+                let half = flame::box_of(one.across, long, one.kilowatts);
                 let at = one.at - self.camera.position;
                 // wrapped, and the field's own scale with it: see
                 // `flame::turns_in`, which is where the two are chosen
                 // together so that nothing jumps when they come round
                 let (period, scale) = flame::turns_in(one.across);
-                // and the three it is drawn against, so a fire a
-                // kilometre round a globe rises out of its own ground
-                // rather than toward the world's north
-                let (across, up, ahead) = flame::frame_of(one.up);
                 let wind =
                     glam::Vec3::new(one.wind.dot(across), one.wind.dot(up), one.wind.dot(ahead));
 
@@ -6435,7 +6436,7 @@ impl Renderer {
                         one.kilowatts,
                         one.soot.clamp(0.0, 1.0),
                         flame::puffs_at(one.across),
-                        flame::tall_of(one.across, one.kilowatts),
+                        flame::tall_of(one.across, long, one.kilowatts),
                     ],
                     wind: [wind.x, wind.y, wind.z, scale],
                     // the two powers of the fire's own heat that
@@ -6449,7 +6450,11 @@ impl Renderer {
                         0.0,
                         0.0,
                     ],
-                    across: [across.x, across.y, across.z, 0.0],
+                    // the w is half the length, which is the line the
+                    // march measures from. The field is read off the box
+                    // less it, so what breaks a trench up is its own
+                    // width rather than its whole footprint.
+                    across: [across.x, across.y, across.z, long * 0.5],
                     up: [up.x, up.y, up.z, 0.0],
                 }
             })
@@ -12257,6 +12262,7 @@ mod asked {
                     soot: 0.4,
                     wind: glam::Vec3::ZERO,
                     up: glam::Vec3::Y,
+                    long: glam::Vec3::ZERO,
                 });
             }
 
@@ -12334,6 +12340,7 @@ mod asked {
                 soot: 0.4,
                 wind: glam::Vec3::ZERO,
                 up,
+                long: glam::Vec3::ZERO,
             });
 
             renderer.picture(&scene, &geometry, &text).pixels
@@ -12359,6 +12366,80 @@ mod asked {
             "a fire laid on its side read {} beside its base and {} over it",
             laid[beside],
             laid[over]
+        );
+    }
+
+    /// Spec 0166: a fire with a length burns down the whole of it.
+    ///
+    /// **Valhalla asked for this.** A sixteen metre trench built as a
+    /// row of round fires is a row of round fires, and it is sixty-six
+    /// of them. The same fire twice here, one of them given a length:
+    /// where the round one is dark a yard out to the side, the long one
+    /// has to be burning.
+    #[test]
+    fn a_fire_with_a_length_burns_down_it() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(64, 64)) else {
+            return;
+        };
+
+        let up = [0.0, 1.0, 0.0];
+        let behind = renderer.add_mesh(&crate::mesh::MeshData::new(
+            vec![
+                crate::mesh::Vertex::new([-4.0, -4.0, -3.0], up, [0.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, -4.0, -3.0], up, [1.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, 4.0, -3.0], up, [1.0, 0.0]),
+                crate::mesh::Vertex::new([-4.0, 4.0, -3.0], up, [0.0, 0.0]),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        ));
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let shot = |renderer: &mut Renderer, long: glam::Vec3| {
+            let mut scene = Scene::new();
+            scene.light.intensity = 0.0;
+            scene.light.ambient = glam::Vec3::splat(0.25);
+            scene.backdrop(behind, TextureId::WHITE, glam::Vec4::ONE, 32.0);
+            scene.push_flame(scene::Flame {
+                at: glam::vec3(0.0, 0.0, -2.0),
+                across: 0.3,
+                kilowatts: 120.0,
+                since: 3.0,
+                soot: 0.4,
+                wind: glam::Vec3::ZERO,
+                up: glam::Vec3::Y,
+                long,
+            });
+
+            renderer.picture(&scene, &geometry, &text).pixels
+        };
+
+        let trench = shot(&mut renderer, glam::Vec3::X * 1.6);
+        let round = shot(&mut renderer, glam::Vec3::ZERO);
+
+        // the fire's base is in the middle of the bottom half of the
+        // frame, so one of these is over the middle of it and the other
+        // is well down the length
+        let at = |x: usize, y: usize| (y * 64 + x) * 4;
+        let end = at(52, 28);
+        let middle = at(32, 28);
+
+        assert!(
+            trench[end] > round[end] + 20,
+            "a yard out to the side, a fire with a length read {} and a round one {}",
+            trench[end],
+            round[end]
+        );
+        assert!(
+            u32::from(trench[end]) * 2 > u32::from(trench[middle]),
+            "a trench read {} at its end against {} in the middle, so it is a point with a long box",
+            trench[end],
+            trench[middle]
         );
     }
 
@@ -12404,6 +12485,7 @@ mod asked {
                 soot: 0.4,
                 wind: glam::Vec3::ZERO,
                 up: glam::Vec3::Y,
+                long: glam::Vec3::ZERO,
             });
 
             if shut {

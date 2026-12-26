@@ -2411,6 +2411,19 @@ pub struct Flame {
     /// up, and drawn against the world's it burns sideways out of the
     /// hearth. It need not be a unit: the engine squares it up.
     pub up: Vec3,
+    /// How far the burning base runs and which way, in metres. Zero is
+    /// a round fire, which is what a hearth and a candle are.
+    ///
+    /// **Because a longhouse's fire is a trench and not a pan.** A
+    /// sixteen metre fire built as a row of round ones is a row of
+    /// round ones, and it is sixty-six of them. Given a length, a fire
+    /// is drawn round that line rather than round a point: the plume
+    /// opens off the whole of it and the billow travels down it.
+    ///
+    /// Taken with the up removed, so a length runs along the ground: a
+    /// leaning one runs as far as its level part, and one standing
+    /// straight up the flame is no length at all.
+    pub long: Vec3,
 }
 
 /// **One shell and every kind of cloud.** What makes a cloud flat or heaped
@@ -2859,6 +2872,7 @@ mod tests {
             soot: 0.4,
             wind: Vec3::ZERO,
             up: Vec3::Y,
+            long: Vec3::ZERO,
         };
 
         for _ in 0..crate::renderer::flame::MOST_FLAMES * 3 {

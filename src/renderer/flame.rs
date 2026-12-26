@@ -51,18 +51,52 @@ pub const HOTTEST: f32 = 63.0 / BURNS_TO;
 /// the two, and this is how far it may go.
 pub const PEAKS_AT: f32 = 1.9;
 
+/// What `D` is for a base that is not round: the round pan that needs
+/// the same reach of air, which is four times the area of it over the
+/// way round it.
+///
+/// **Because the `- 1.02 D` below is about how far air has to come.** A
+/// pan burns lower the wider it is because the air the middle of it
+/// needs has further to travel. A trench sixteen metres long and a yard
+/// across is not a hard pan by that account: the air comes in over the
+/// side of it wherever you stand along it, and how far it comes is the
+/// width however long the trench is.
+///
+/// **Two conventions, and this is the second.** A pan that is not round
+/// is stood in for by a circle of either the same area or the same
+/// hydraulic diameter, and the two disagree about exactly this shape:
+/// the first grows without bound with the length, so a trench made
+/// longer at one power burns lower and lower, and the second holds at
+/// twice the width. The paragraph above is the argument for this one.
+/// It is a convention and not Heskestad's own word, who wrote the
+/// correlation for round pans and said nothing about trenches.
+///
+/// A base with no length is a round pan already, and this hands its
+/// width straight back.
+pub fn pan_of(across: f32, long: f32) -> f32 {
+    let (across, long) = (across.max(0.0), long.max(0.0));
+    let area = across * long + std::f32::consts::PI * across * across * 0.25;
+    let round = 2.0 * long + std::f32::consts::PI * across;
+
+    match round > 1e-6 {
+        true => 4.0 * area / round,
+        false => 0.0,
+    }
+}
+
 /// How tall a fire stands, in metres: Heskestad's correlation.
 ///
 /// `L = 0.235 Q^(2/5) - 1.02 D`, for `Q` in kilowatts and `D` in metres.
 /// The negative term is the fire's own width: a wide shallow pan burns
 /// lower than a narrow one of the same power, because the air it needs
-/// reaches the middle of it sooner.
+/// reaches the middle of it sooner. `D` is `pan_of`, so a fire with a
+/// length is held to the same correlation as a round one.
 ///
 /// Clamped at nought, which is what the correlation means when it goes
 /// negative: a fire too wide for its power is a sheet of flame lying in
 /// the pan with no plume to speak of.
-pub fn tall_of(across: f32, kilowatts: f32) -> f32 {
-    (0.235 * kilowatts.max(0.0).powf(0.4) - 1.02 * across.max(0.0)).max(0.0)
+pub fn tall_of(across: f32, long: f32, kilowatts: f32) -> f32 {
+    (0.235 * kilowatts.max(0.0).powf(0.4) - 1.02 * pan_of(across, long)).max(0.0)
 }
 
 /// How often a fire puffs, in hertz: Cetegen and Ahmed's correlation.
@@ -217,21 +251,32 @@ pub fn wide_at(high: f32, across: f32, tall: f32) -> f32 {
 /// one is that the three are a right-handed set and the middle one is
 /// the game's up. A fire whose up is too short to point anywhere burns
 /// the way every fire did before there was a globe to stand it on.
-pub fn frame_of(up: Vec3) -> (Vec3, Vec3, Vec3) {
+pub fn frame_of(up: Vec3, long: Vec3) -> (Vec3, Vec3, Vec3, f32) {
     let up = match up.length() > 1e-4 {
         true => up.normalize(),
         false => Vec3::Y,
     };
-    // the world axis this fire leans on least, so the cross is a long
-    // one however the fire is standing
-    let lean = match (up.x.abs(), up.y.abs(), up.z.abs()) {
-        (x, y, z) if x <= y && x <= z => Vec3::X,
-        (_, y, z) if y <= z => Vec3::Y,
-        _ => Vec3::Z,
-    };
-    let across = lean.cross(up).normalize();
+    // **The length with the up taken off it**, since a fire runs along
+    // the ground and not up its own flame. A length handed over leaning
+    // runs as far as its level part, and one standing straight up is no
+    // length at all.
+    let runs = long - up * long.dot(up);
+    let across = match runs.length() > 1e-4 {
+        true => runs.normalize(),
+        // the world axis this fire leans on least, so the cross is a
+        // long one however the fire is standing
+        false => {
+            let lean = match (up.x.abs(), up.y.abs(), up.z.abs()) {
+                (x, y, z) if x <= y && x <= z => Vec3::X,
+                (_, y, z) if y <= z => Vec3::Y,
+                _ => Vec3::Z,
+            };
 
-    (across, up, across.cross(up))
+            lean.cross(up).normalize()
+        }
+    };
+
+    (across, up, across.cross(up), runs.length())
 }
 
 /// The box a fire is drawn in: half of it, in each of the three.
@@ -244,14 +289,16 @@ pub fn frame_of(up: Vec3) -> (Vec3, Vec3, Vec3) {
 /// A third again as tall as the flame, since the top of a fire is the
 /// part that is there and gone and cutting it off at the tip is a
 /// flame with a lid.
-pub fn box_of(across: f32, kilowatts: f32) -> Vec3 {
-    let flame = tall_of(across, kilowatts);
+pub fn box_of(across: f32, long: f32, kilowatts: f32) -> Vec3 {
+    let flame = tall_of(across, long, kilowatts);
     let tall = flame * 1.35 * 0.5;
     // and wider than the plume is at the top of the box, since the
     // field is torn sideways as well as carried up
     let wide = wide_at(tall * 2.0, across, flame).max(across) * 0.62;
 
-    Vec3::new(wide, tall, wide)
+    // and longer by whatever it runs, since the fire is drawn round a
+    // line of that length and not round the middle of it
+    Vec3::new(wide + long.max(0.0) * 0.5, tall, wide)
 }
 
 /// Where a ray meets a box standing at the origin, nearest first.
@@ -280,10 +327,37 @@ pub fn box_at(from: Vec3, way: Vec3, half: Vec3) -> Option<(f32, f32)> {
 /// where it matters or wasted where it does not.
 pub const APART: f32 = 0.018;
 pub const FEWEST: u32 = 16;
-pub const MOST: u32 = 96;
+pub const MOST: u32 = 192;
 
 pub fn steps_for(deep: f32) -> u32 {
     ((deep / APART).ceil() as u32).clamp(FEWEST, MOST)
+}
+
+/// And how far into a fire a ray is walked at all, which is as far as
+/// those steps reach.
+///
+/// **Because a box can be longer than a fire can be seen through.** The
+/// count above was a clamp on a spacing, so a box deeper than it
+/// stretched the spacing to fit: a sixteen metre trench came out at a
+/// step of 0.17, which is ten flames to a step, and what it drew was a
+/// smooth bar with horizontal bands in it. Walking the first stretch of
+/// it properly and stopping is the other way to spend the same steps,
+/// and it is the right one here, because what is behind the stretch is
+/// behind a metre of burning gas.
+///
+/// Three and a half metres, which walks the whole way across the
+/// widest fire this engine draws, that being the ray a fire is looked
+/// at by. — `tests::the_box_holds_the_flame`
+///
+/// A ray that goes further than this is one up the length of a long
+/// fire, or through the corner of a very large round one, and what it
+/// drops is what lies behind three and a half metres of burning gas.
+/// With any soot at all that is nothing, and the march gives up before
+/// it gets here anyway. A fire with no soot and a box deeper than this
+/// would lose its back, and the answer then is more steps rather than
+/// longer ones.
+pub fn reaches() -> f32 {
+    MOST as f32 * APART
 }
 
 /// What a black body at this temperature gives off at this wavelength,
@@ -451,8 +525,8 @@ mod tests {
     /// going negative rather than by stopping.
     #[test]
     fn a_fire_s_height_is_heskestad_s() {
-        let waste_bin = tall_of(0.5, 60.0);
-        let hearth = tall_of(0.5, 500.0);
+        let waste_bin = tall_of(0.5, 0.0, 60.0);
+        let hearth = tall_of(0.5, 0.0, 500.0);
 
         assert!(
             (waste_bin - 0.70).abs() < 0.03,
@@ -464,11 +538,60 @@ mod tests {
             "half a metre at 500 kW stands {:.2} and Heskestad says 2.31",
             hearth
         );
-        assert_eq!(tall_of(0.5, 0.0), 0.0, "a fire with no power has no height");
+        assert_eq!(
+            tall_of(0.5, 0.0, 0.0),
+            0.0,
+            "a fire with no power has no height"
+        );
         assert!(
-            tall_of(2.0, 60.0) < tall_of(0.5, 60.0),
+            tall_of(2.0, 0.0, 60.0) < tall_of(0.5, 0.0, 60.0),
             "the same power in a wider pan should burn lower"
         );
+    }
+
+    /// Spec 0166: a base with no length is the round pan it already
+    /// is, and a long one holds near its own width however far it
+    /// runs.
+    ///
+    /// **The second half is the whole reason this function exists.**
+    /// Put back as the circle of the same area instead, a trench's `D`
+    /// climbs with its length without stopping, and a hall's fire made
+    /// longer at one power burns lower and lower until it lies flat.
+    #[test]
+    fn a_long_base_is_as_wide_as_its_own_width() {
+        for across in [0.04, 0.38, 0.7, 2.25] {
+            assert!(
+                (pan_of(across, 0.0) - across).abs() < 1e-6,
+                "a round pan {:.2} across stands in for one {:.2} across",
+                across,
+                pan_of(across, 0.0)
+            );
+
+            let far = pan_of(across, 1000.0);
+
+            assert!(
+                far <= across * 2.0 + 1e-4 && far > across * 1.9,
+                "a trench {:.2} across and a kilometre long stands in for a pan {:.2} across",
+                across,
+                far
+            );
+
+            // and it climbs the whole way there, so a longer trench is
+            // never an easier one to burn
+            let steps: Vec<f32> = [0.0, 0.5, 2.0, 8.0, 32.0]
+                .iter()
+                .map(|long| pan_of(across, *long))
+                .collect();
+
+            for pair in steps.windows(2) {
+                assert!(
+                    pair[1] > pair[0],
+                    "a longer trench stood in for a narrower pan, {:.3} then {:.3}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+        }
     }
 
     /// Spec 0166: a wider fire puffs slower, by Cetegen and Ahmed.
@@ -794,7 +917,9 @@ mod tests {
             Vec3::new(1.0, 1.0, 1.0),
             Vec3::ZERO,
         ] {
-            let (across, stands, ahead) = frame_of(up);
+            let (across, stands, ahead, runs) = frame_of(up, Vec3::ZERO);
+
+            assert_eq!(runs, 0.0, "a fire given no length ran somewhere");
             let named = match up.length() > 1e-4 {
                 true => up.normalize(),
                 false => Vec3::Y,
@@ -823,6 +948,33 @@ mod tests {
             assert!(
                 across.cross(stands).distance(ahead) < 1e-5,
                 "a fire's three are left-handed"
+            );
+
+            // **And a length is what the across is for**, where there
+            // is one: the field, the box and the march all read it as
+            // the fire's own x, so a trench that ran along any other
+            // axis would be drawn across the hall.
+            let along = named.cross(Vec3::new(0.21, 0.37, -0.63)).normalize() * 9.0;
+            let (across, _, _, runs) = frame_of(up, along + named * 4.0);
+
+            assert!(
+                across.distance(along.normalize()) < 1e-4,
+                "a fire told to run along {:?} runs along {:?}",
+                along.normalize(),
+                across
+            );
+            assert!(
+                (runs - 9.0).abs() < 1e-3,
+                "a fire nine metres long with four of lean runs {:.3}",
+                runs
+            );
+
+            let (_, _, _, straight) = frame_of(up, named * 6.0);
+
+            assert!(
+                straight < 1e-4,
+                "a length standing straight up the flame ran {:.3}",
+                straight
             );
         }
     }
@@ -856,9 +1008,22 @@ mod tests {
     /// Spec 0166: the box a fire is drawn in holds the fire.
     #[test]
     fn the_box_holds_the_flame() {
-        for (across, power) in [(0.04, 0.08), (0.5, 60.0), (0.5, 500.0), (2.25, 3000.0)] {
-            let half = box_of(across, power);
-            let tall = tall_of(across, power);
+        for (across, long, power) in [
+            (0.04, 0.0, 0.08),
+            (0.5, 0.0, 60.0),
+            (0.5, 0.0, 500.0),
+            (2.25, 0.0, 3000.0),
+            (0.7, 15.0, 300.0),
+        ] {
+            let half = box_of(across, long, power);
+            let tall = tall_of(across, long, power);
+
+            assert!(
+                half.x * 2.0 >= long,
+                "a fire {:.2} long is drawn in a box {:.2} long",
+                long,
+                half.x * 2.0
+            );
 
             assert!(
                 half.y * 2.0 >= tall,
@@ -867,14 +1032,20 @@ mod tests {
                 half.y * 2.0
             );
             assert!(
-                half.x * 2.0 >= wide_at(half.y * 2.0, across, tall),
+                half.x * 2.0 - long >= wide_at(half.y * 2.0, across, tall),
                 "a fire {:.2} across at the top of its box is in a box {:.2} across",
                 wide_at(half.y * 2.0, across, tall),
-                half.x * 2.0
+                half.x * 2.0 - long
             );
             assert!(
                 steps_for(half.length() * 2.0) >= FEWEST,
                 "a fire that size is walked in too few steps"
+            );
+            assert!(
+                (half.x * 2.0 - long).max(half.z * 2.0) <= reaches(),
+                "a ray straight across this fire has {:.2} to go and the march reaches {:.2}",
+                (half.x * 2.0 - long).max(half.z * 2.0),
+                reaches()
             );
         }
     }

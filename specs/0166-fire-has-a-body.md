@@ -46,7 +46,11 @@ were measured on real fires:
 **It is marched, not drawn.** The pass walks a ray through the fire's box and
 adds up what each step gives off, so the fire has a near side and a far side,
 thins at its edge, and is denser where more of it is between the eye and the
-wall behind.
+wall behind. The step is a spacing and not a count: it is the same in a candle
+and in a bonfire, and a box too deep to walk at that spacing is walked as far
+as the steps reach and no further, because what is behind three and a half
+metres of burning gas is behind three and a half metres of burning gas. The
+march gives up as soon as nothing more can get through.
 
 **It flows.** The field is carried upward at the speed a buoyant plume rises,
 which grows with height, and stretched as it goes, because a parcel of hot gas
@@ -66,6 +70,17 @@ and a hearth drawn against the world's lies down and burns out through the
 wall. A fire that names no up, or one too short to point anywhere, burns along
 y.
 
+**A fire may be a line as well as a point.** A game pushes how far the burning
+base runs and which way, and the fire is drawn round that line rather than
+round a point: the box stretches along it, the plume opens off the whole of
+it, and the billow travels down it instead of the length breathing all at
+once. A longhouse's fire trench is one fire. What the length changes about
+the height is only what it changes about the air: Heskestad's `D` is the
+burning base stood in for by the round pan that needs the same reach of air,
+so a trench's `D` holds near its own width however far it runs, and the
+kilowatts a game gives it is the heat it gives. A fire with no length is a
+round pan, and is drawn exactly as it was before there were any long ones.
+
 ## Acceptance criteria
 
 - Flame height follows Heskestad, and a fire with no power has no height.
@@ -82,7 +97,8 @@ y.
   `renderer::flame::tests::hotter_is_yellower`
 - The march meets the box where the box is, and misses it where it is not.
   `renderer::flame::tests::a_ray_meets_the_box_where_it_meets_it`
-- The box a fire is drawn in holds the flame it describes.
+- The box a fire is drawn in holds the flame it describes, and a ray straight
+  across any fire is walked the whole way.
   `renderer::flame::tests::the_box_holds_the_flame`
 - A frame carries no more flames than it has room for.
   `renderer::scene::tests::a_frame_takes_only_so_many_flames`
@@ -90,6 +106,13 @@ y.
   whatever that up is. `renderer::flame::tests::a_fire_s_own_three_are_square`
 - A fire laid on its side burns out to the side.
   `renderer::asked::a_fire_burns_along_its_own_up`
+- A base with no length stands in for the round pan it already is, and a long
+  one holds near its own width however far it runs.
+  `renderer::flame::tests::a_long_base_is_as_wide_as_its_own_width`
+- A length is what picks a fire's across, and one standing up the flame is no
+  length. `renderer::flame::tests::a_fire_s_own_three_are_square`
+- A fire with a length burns down the whole of it.
+  `renderer::asked::a_fire_with_a_length_burns_down_it`
 
 ## Verified by hand
 
@@ -113,6 +136,10 @@ pass, which is not done.
 
 **The eye cannot be inside one.** The box is drawn front faces only, so
 standing in the fire draws nothing.
+
+**A length is a line and not an area.** A fire runs along one way or is
+round; there is no fire that is wide in both. A hearth four metres by three
+would be four fires or one lie, and nothing here wants one.
 
 **No smoke.** Soot takes light out of what is behind it inside the fire's own
 box, and does not rise out of the top as a plume you can see.

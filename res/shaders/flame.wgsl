@@ -44,9 +44,22 @@ const PEAKS_AT: f32 = 1.9;
 // and the march
 const APART: f32 = 0.018;
 const FEWEST: i32 = 16;
-const MOST: i32 = 96;
+const MOST: i32 = 192;
+// and how little may still get through before the rest of the march is
+// a waste of a ray: `renderer::flame::reaches` is the other half of
+// this, and says why a long fire is cut short rather than stretched
+const SPENT: f32 = 0.003;
 // how much of a ray a metre of fully sooty flame takes out
 const SOOTY: f32 = 9.0;
+// How many of its own widths apart the billows stand down a fire with a
+// length, so a trench rolls over in cells rather than breathing all at
+// once along sixteen metres. Cetegen and Ahmed give the frequency of
+// that billow and say nothing about the spacing of it: this one is
+// picked by eye.
+const PUFF_CELL: f32 = 3.0;
+// and how far down a fire with a length may fall where it is fed
+// least, as a share of what it stands where it is fed most
+const FED_LOW: f32 = 0.6;
 const TAU: f32 = 6.2831855;
 
 struct Out {
@@ -277,12 +290,33 @@ fn shade_of(kelvin: f32) -> vec3<f32> {
 
 // How much fire there is at a place in it, from nought outside to one
 // in the thick of it, and how hot that makes it.
-fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: vec4<f32>, fuel: vec4<f32>) -> f32 {
-    let tall = max(burn.w, 0.001);
+fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: vec4<f32>, fuel: vec4<f32>, long: f32) -> f32 {
     let since = at.w;
     let scale = wind.w;
-    let r = length(q.xz);
+    // **How far out of the fire this is, measured from its line.** A
+    // fire with no length has a line of no length, which is a point,
+    // and this is the distance from its axis as it always was.
+    let r = length(vec2<f32>(max(abs(q.x) - long, 0.0), q.z));
+    // and how far along that line, for the things that travel down it
+    let down = clamp(q.x, -long, long);
     let high = max(q.y, 0.0);
+
+    // **A trench is not fed evenly down its length.** The root of a
+    // flame is steady, which is what the small `torn` below says, and
+    // over half a metre of hearth that is true. Over fifteen metres it
+    // draws a bar of light: what is down there is fifteen hearths'
+    // worth of root and they do not burn as one. This is where the
+    // wood is, and it stands still, because it is the wood and not the
+    // flame. What moves is everything else.
+    //
+    // One octave and read along the length alone, so it costs a fire
+    // without a length nothing and a fire with one almost nothing.
+    let fed = select(
+        1.0,
+        1.0 - FED_LOW * (1.0 - noise(vec3<f32>(down / (PUFF_CELL * max(half.w, 0.02)), 0.0, 0.0))),
+        long > 0.0,
+    );
+    let tall = max(burn.w, 0.001) * fed;
 
     // **When this gas left the base**, which is the clock less how long
     // it takes to get up here. Everything else is read against it.
@@ -293,7 +327,12 @@ fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: 
     // and Ahmed's frequency. A height sees the ring that was shed when
     // the gas there left the base, so the billow travels up the flame
     // rather than the whole of it breathing at once.
-    let puff = sin(TAU * burn.z * left);
+    //
+    // **Travelling down the length rather than standing on it.** The
+    // whole of a sixteen metre trench breathing on one clock is a bar
+    // that pulses, which is the fault the cones it replaced had in
+    // another form.
+    let puff = sin(TAU * (burn.z * left - down / (PUFF_CELL * max(half.w, 0.02))));
 
     // **The field, read where that parcel was.** Carried along by the
     // time it left rather than by a speed, so what is stretched by the
@@ -302,7 +341,14 @@ fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: 
     //
     // Across, it opens out with the plume, because the gas spreads as
     // it rises and so does what is drawn on it.
-    let turn = 3.6 / max(half.x, 0.05);
+    //
+    // **Off the width and not the footprint.** The box of a fire with a
+    // length is as long as the fire, and the field scaled to that is
+    // stretched twenty times along a trench: one smear of flame from
+    // end to end. Taking the length back off leaves the round part of
+    // the box, which is what every fire's field was read against
+    // before there were any long ones.
+    let turn = 3.6 / max(half.x - long, 0.05);
     let opens = wide_at(high, half.w, tall) / max(half.w, 0.01);
     let carried = vec3<f32>(
         q.x * turn / opens,
@@ -351,7 +397,9 @@ fn fs_main(in: Out) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let deep = meet.y - meet.x;
+    // as far as the box goes or as far as the steps reach, whichever
+    // comes first: see `renderer::flame::reaches`
+    let deep = min(meet.y - meet.x, f32(MOST) * APART);
     let steps = clamp(i32(ceil(deep / APART)), FEWEST, MOST);
     let step = deep / f32(steps);
 
@@ -359,8 +407,12 @@ fn fs_main(in: Out) -> @location(0) vec4<f32> {
     var through = 1.0;
 
     for (var n = 0; n < steps; n = n + 1) {
+        if through < SPENT {
+            break;
+        }
+
         let q = eye + along * (meet.x + (f32(n) + 0.5) * step);
-        let fuel = burning(q, in.at_w, in.half, in.burn, in.wind, in.fuel);
+        let fuel = burning(q, in.at_w, in.half, in.burn, in.wind, in.fuel, in.across.w);
 
         if fuel > 0.002 {
             // **How much gas is here and how hot it is are two
