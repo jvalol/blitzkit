@@ -59,6 +59,13 @@ of it, so a deep fire is not simply a brighter one.
 **One pass, after everything that writes colour in the world.** The box is
 depth tested, so what stands in front of a fire hides it.
 
+**A fire stands along its own up.** Not the world's: a game pushes the way
+out of the ground under the fire, and the box, the march and the wind are all
+read against that. A world that is a ball has a different up in every village,
+and a hearth drawn against the world's lies down and burns out through the
+wall. A fire that names no up, or one too short to point anywhere, burns along
+y.
+
 ## Acceptance criteria
 
 - Flame height follows Heskestad, and a fire with no power has no height.
@@ -79,6 +86,10 @@ depth tested, so what stands in front of a fire hides it.
   `renderer::flame::tests::the_box_holds_the_flame`
 - A frame carries no more flames than it has room for.
   `renderer::scene::tests::a_frame_takes_only_so_many_flames`
+- A fire's three are square, right-handed and keep the up they were given,
+  whatever that up is. `renderer::flame::tests::a_fire_s_own_three_are_square`
+- A fire laid on its side burns out to the side.
+  `renderer::asked::a_fire_burns_along_its_own_up`
 
 ## Verified by hand
 

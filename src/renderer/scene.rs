@@ -2403,6 +2403,14 @@ pub struct Flame {
     /// Which way the air is moving past it and how fast, in metres a
     /// second, which leans it and tears at the top of it.
     pub wind: Vec3,
+    /// Which way is up for it, which on a flat world is `Vec3::Y` and on
+    /// a world that is a ball is the way out of the ground under it.
+    ///
+    /// **Because hot gas goes away from the ground, not north.** A fire
+    /// in a village a kilometre round the curve of a globe has its own
+    /// up, and drawn against the world's it burns sideways out of the
+    /// hearth. It need not be a unit: the engine squares it up.
+    pub up: Vec3,
 }
 
 /// **One shell and every kind of cloud.** What makes a cloud flat or heaped
@@ -2850,6 +2858,7 @@ mod tests {
             since: 0.0,
             soot: 0.4,
             wind: Vec3::ZERO,
+            up: Vec3::Y,
         };
 
         for _ in 0..crate::renderer::flame::MOST_FLAMES * 3 {

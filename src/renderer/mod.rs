@@ -6421,6 +6421,12 @@ impl Renderer {
                 // `flame::turns_in`, which is where the two are chosen
                 // together so that nothing jumps when they come round
                 let (period, scale) = flame::turns_in(one.across);
+                // and the three it is drawn against, so a fire a
+                // kilometre round a globe rises out of its own ground
+                // rather than toward the world's north
+                let (across, up, ahead) = flame::frame_of(one.up);
+                let wind =
+                    glam::Vec3::new(one.wind.dot(across), one.wind.dot(up), one.wind.dot(ahead));
 
                 Burning {
                     at: [at.x, at.y, at.z, flame::wrapped(one.since, period)],
@@ -6431,7 +6437,7 @@ impl Renderer {
                         flame::puffs_at(one.across),
                         flame::tall_of(one.across, one.kilowatts),
                     ],
-                    wind: [one.wind.x, one.wind.y, one.wind.z, scale],
+                    wind: [wind.x, wind.y, wind.z, scale],
                     // the two powers of the fire's own heat that
                     // McCaffrey's correlations are written against,
                     // worked out here rather than at every step of
@@ -6443,6 +6449,8 @@ impl Renderer {
                         0.0,
                         0.0,
                     ],
+                    across: [across.x, across.y, across.z, 0.0],
+                    up: [up.x, up.y, up.z, 0.0],
                 }
             })
             .collect();
@@ -7720,6 +7728,8 @@ struct Burning {
     burn: [f32; 4],
     wind: [f32; 4],
     fuel: [f32; 4],
+    across: [f32; 4],
+    up: [f32; 4],
 }
 
 impl Burning {
@@ -7732,6 +7742,8 @@ impl Burning {
             2 => Float32x4,
             3 => Float32x4,
             4 => Float32x4,
+            5 => Float32x4,
+            6 => Float32x4,
         ],
     };
 }
@@ -12244,6 +12256,7 @@ mod asked {
                     since: 3.0,
                     soot: 0.4,
                     wind: glam::Vec3::ZERO,
+                    up: glam::Vec3::Y,
                 });
             }
 
@@ -12273,6 +12286,79 @@ mod asked {
             [burning[corner], burning[corner + 1], burning[corner + 2]],
             [bare[corner], bare[corner + 1], bare[corner + 2]],
             "the corner of the room changed, so the fire is drawn where it is not"
+        );
+    }
+
+    /// Spec 0166: a fire burns along its own up.
+    ///
+    /// **The village asked for this.** A hearth a kilometre round the
+    /// curve of a globe has an up of its own, and drawn against the
+    /// world's it lies down and burns out through the wall. Laid over
+    /// on its side here, where the difference is plain to count: the
+    /// same fire, the same place, turned a quarter, and what was above
+    /// it has to be beside it.
+    #[test]
+    fn a_fire_burns_along_its_own_up() {
+        let Some(mut renderer) = pollster::block_on(Renderer::offscreen(64, 64)) else {
+            return;
+        };
+
+        let up = [0.0, 1.0, 0.0];
+        let behind = renderer.add_mesh(&crate::mesh::MeshData::new(
+            vec![
+                crate::mesh::Vertex::new([-4.0, -4.0, -3.0], up, [0.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, -4.0, -3.0], up, [1.0, 1.0]),
+                crate::mesh::Vertex::new([4.0, 4.0, -3.0], up, [1.0, 0.0]),
+                crate::mesh::Vertex::new([-4.0, 4.0, -3.0], up, [0.0, 0.0]),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        ));
+        let geometry = Geometry::new();
+        let text = TextRenderer::new();
+
+        let mut eye = Camera::new();
+        eye.position = glam::Vec3::ZERO;
+        eye.look_at(-glam::Vec3::Z);
+        renderer.set_camera(eye);
+
+        let shot = |renderer: &mut Renderer, up: glam::Vec3| {
+            let mut scene = Scene::new();
+            scene.light.intensity = 0.0;
+            scene.light.ambient = glam::Vec3::splat(0.25);
+            scene.backdrop(behind, TextureId::WHITE, glam::Vec4::ONE, 32.0);
+            scene.push_flame(scene::Flame {
+                at: glam::vec3(0.0, 0.0, -2.0),
+                across: 0.3,
+                kilowatts: 120.0,
+                since: 3.0,
+                soot: 0.4,
+                wind: glam::Vec3::ZERO,
+                up,
+            });
+
+            renderer.picture(&scene, &geometry, &text).pixels
+        };
+
+        let stood = shot(&mut renderer, glam::Vec3::Y);
+        let laid = shot(&mut renderer, glam::Vec3::X);
+
+        // the fire's base is in the middle of the frame, so one of
+        // these is up the flame and the other is out to the side of it
+        let at = |x: usize, y: usize| (y * 64 + x) * 4;
+        let over = at(32, 22);
+        let beside = at(42, 32);
+
+        assert!(
+            stood[over] > stood[beside] + 20,
+            "a fire told to stand up read {} over its base and {} beside it",
+            stood[over],
+            stood[beside]
+        );
+        assert!(
+            laid[beside] > laid[over] + 20,
+            "a fire laid on its side read {} beside its base and {} over it",
+            laid[beside],
+            laid[over]
         );
     }
 
@@ -12317,6 +12403,7 @@ mod asked {
                 since: 3.0,
                 soot: 0.4,
                 wind: glam::Vec3::ZERO,
+                up: glam::Vec3::Y,
             });
 
             if shut {

@@ -58,6 +58,10 @@ struct Out {
     @location(3) @interpolate(flat) burn: vec4<f32>,
     @location(4) @interpolate(flat) wind: vec4<f32>,
     @location(5) @interpolate(flat) fuel: vec4<f32>,
+    // the three the fire is drawn against: across, up, and ahead,
+    // which is the cross of the two
+    @location(6) @interpolate(flat) across: vec4<f32>,
+    @location(7) @interpolate(flat) up: vec4<f32>,
 };
 
 // A corner of the box, as the twelve triangles of it rather than as a
@@ -97,10 +101,19 @@ fn vs_main(
     @location(2) burn: vec4<f32>,
     @location(3) wind: vec4<f32>,
     @location(4) fuel: vec4<f32>,
+    @location(5) across: vec4<f32>,
+    @location(6) up: vec4<f32>,
 ) -> Out {
     let box = corner_of(corner);
-    // the box stands on the fire's base rather than being centred on it
-    let stood = at.xyz + vec3<f32>(box.x * half.x, (box.y + 1.0) * half.y, box.z * half.z);
+    let ahead = cross(across.xyz, up.xyz);
+    // the box stands on the fire's base rather than being centred on
+    // it, and it stands along the fire's own up rather than the
+    // world's, so a hearth round the curve of a globe burns out of its
+    // own floor
+    let stood = at.xyz
+        + across.xyz * (box.x * half.x)
+        + up.xyz * ((box.y + 1.0) * half.y)
+        + ahead * (box.z * half.z);
 
     var out: Out;
     out.clip = uniforms.view_projection * vec4<f32>(stood, 1.0);
@@ -110,6 +123,8 @@ fn vs_main(
     out.burn = burn;
     out.wind = wind;
     out.fuel = fuel;
+    out.across = across;
+    out.up = up;
 
     return out;
 }
@@ -318,9 +333,19 @@ fn burning(q: vec3<f32>, at: vec4<f32>, half: vec4<f32>, burn: vec4<f32>, wind: 
 @fragment
 fn fs_main(in: Out) -> @location(0) vec4<f32> {
     let way = normalize(in.at);
-    let middle = in.at_w.xyz + vec3<f32>(0.0, in.half.y, 0.0);
+    let ahead = cross(in.across.xyz, in.up.xyz);
+    // **The whole march is in the fire's own three.** The eye and the
+    // ray are turned into them once, here, and everything after this
+    // reads y as up the flame whichever way the fire is standing in
+    // the world. The three being square and a unit each, a length
+    // along the ray is the same length in either, so the slab test and
+    // the steps are unchanged by it.
+    let back = -in.at_w.xyz;
+    let eye = vec3<f32>(dot(back, in.across.xyz), dot(back, in.up.xyz), dot(back, ahead));
+    let along = vec3<f32>(dot(way, in.across.xyz), dot(way, in.up.xyz), dot(way, ahead));
+    let middle = vec3<f32>(0.0, in.half.y, 0.0);
     let half = vec3<f32>(in.half.x, in.half.y, in.half.z);
-    let meet = box_at(vec3<f32>(0.0), way, middle, half);
+    let meet = box_at(eye, along, middle, half);
 
     if meet.y <= meet.x {
         discard;
@@ -334,8 +359,7 @@ fn fs_main(in: Out) -> @location(0) vec4<f32> {
     var through = 1.0;
 
     for (var n = 0; n < steps; n = n + 1) {
-        let at = way * (meet.x + (f32(n) + 0.5) * step);
-        let q = at - in.at_w.xyz;
+        let q = eye + along * (meet.x + (f32(n) + 0.5) * step);
         let fuel = burning(q, in.at_w, in.half, in.burn, in.wind, in.fuel);
 
         if fuel > 0.002 {

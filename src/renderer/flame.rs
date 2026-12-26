@@ -15,10 +15,14 @@ use glam::Vec3;
 
 /// How many fires a frame may carry.
 ///
-/// **Eight, which is more hearths than a room has.** Each one is a
-/// marched box and the march is the cost, so this is a bound on the
-/// frame rather than on the game's ambition.
-pub const MOST_FLAMES: usize = 8;
+/// **Twenty, because a village is not a room.** This was eight, which
+/// is more hearths than a room has, and xanadu's six cabins with the
+/// cellar and the chess room came to exactly eight: one more hearth
+/// anywhere and a cabin's fire would have gone out with nothing said.
+/// A fire costs what its box covers on the screen rather than what it
+/// costs to carry, and a hearth a street away covers almost nothing,
+/// so the bound that matters is not this one.
+pub const MOST_FLAMES: usize = 20;
 
 /// The air a fire burns in, in kelvin.
 pub const AMBIENT: f32 = 293.0;
@@ -203,6 +207,31 @@ pub fn wide_at(high: f32, across: f32, tall: f32) -> f32 {
         true => across * (1.0 - 0.15 * high / tall),
         false => across * 0.85 + 0.4 * (high - tall),
     }
+}
+
+/// Squaring up a fire's own up: the three it is drawn against, as
+/// across, up and ahead.
+///
+/// **The across is any across.** What a fire is made of has no
+/// preferred way round the compass, so the only thing asked of this
+/// one is that the three are a right-handed set and the middle one is
+/// the game's up. A fire whose up is too short to point anywhere burns
+/// the way every fire did before there was a globe to stand it on.
+pub fn frame_of(up: Vec3) -> (Vec3, Vec3, Vec3) {
+    let up = match up.length() > 1e-4 {
+        true => up.normalize(),
+        false => Vec3::Y,
+    };
+    // the world axis this fire leans on least, so the cross is a long
+    // one however the fire is standing
+    let lean = match (up.x.abs(), up.y.abs(), up.z.abs()) {
+        (x, y, z) if x <= y && x <= z => Vec3::X,
+        (_, y, z) if y <= z => Vec3::Y,
+        _ => Vec3::Z,
+    };
+    let across = lean.cross(up).normalize();
+
+    (across, up, across.cross(up))
 }
 
 /// The box a fire is drawn in: half of it, in each of the three.
@@ -751,6 +780,51 @@ mod tests {
             top,
             want
         );
+    }
+
+    /// Spec 0166: a fire's three are square, right-handed, and keep
+    /// the up they were given.
+    #[test]
+    fn a_fire_s_own_three_are_square() {
+        for up in [
+            Vec3::Y,
+            Vec3::X,
+            -Vec3::Z,
+            Vec3::new(0.3, -0.9, 0.2),
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::ZERO,
+        ] {
+            let (across, stands, ahead) = frame_of(up);
+            let named = match up.length() > 1e-4 {
+                true => up.normalize(),
+                false => Vec3::Y,
+            };
+
+            assert!(
+                stands.distance(named) < 1e-5,
+                "a fire told to stand along {:?} stands along {:?}",
+                named,
+                stands
+            );
+
+            for (a, b) in [(across, stands), (stands, ahead), (ahead, across)] {
+                assert!(
+                    a.dot(b).abs() < 1e-5,
+                    "two of a fire's three are {:.4} off square",
+                    a.dot(b)
+                );
+                assert!(
+                    (a.length() - 1.0).abs() < 1e-5,
+                    "one of a fire's three is {:.4} long",
+                    a.length()
+                );
+            }
+
+            assert!(
+                across.cross(stands).distance(ahead) < 1e-5,
+                "a fire's three are left-handed"
+            );
+        }
     }
 
     /// Spec 0166: the march meets the box where the box is.
