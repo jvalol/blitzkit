@@ -110,3 +110,64 @@ impl Quad {
         }
     }
 }
+
+/// A four-cornered shape in points, with every corner given rather than
+/// worked out from a middle. Spec 0167.
+///
+/// **The only edge a [`Quad`] has is horizontal or vertical**, turn and
+/// all: turning one turns all four of its edges together, so there is no
+/// way to ask this engine for a shape with one sloping side. Everything
+/// built out of quads is therefore a staircase, and the more detail it is
+/// given the finer the steps rather than the smoother the line. Xanadu's
+/// chess panel found the ceiling: a piece drawn as a stack of forty-eight
+/// bars is a forty-eight-step staircase, and Jake, looking at it: *retro
+/// blocky is cool but I think this is a case for far higher detail.*
+///
+/// So the corners come in directly. A silhouette swept up an axis is one
+/// span at each height, which makes it a strip of these, and the sloping
+/// sides are the shape rather than an approximation of it.
+///
+/// The corners go round: top left, top right, bottom right, bottom left.
+/// They need not be a rectangle and need not be convex, but they do have
+/// to go round rather than cross, since the two triangles are split on the
+/// first-to-third diagonal and a bowtie draws as a bowtie.
+///
+/// Everything else is a [`Quad`]'s and means the same, the uv corners
+/// included, which is how an image is stretched over a shape that is not
+/// square.
+#[derive(Debug, Copy, Clone)]
+pub struct Corners {
+    pub points: [glam::Vec2; 4],
+    pub color: glam::Vec4,
+    pub texture: TextureId,
+    pub uv_min: glam::Vec2,
+    pub uv_max: glam::Vec2,
+    pub clip: Option<(glam::Vec2, glam::Vec2)>,
+}
+
+impl Corners {
+    pub fn new(points: [glam::Vec2; 4]) -> Corners {
+        Corners {
+            points,
+            color: WHITE,
+            texture: TextureId::WHITE,
+            uv_min: WHOLE.0,
+            uv_max: WHOLE.1,
+            clip: None,
+        }
+    }
+
+    pub fn colored(points: [glam::Vec2; 4], color: glam::Vec4) -> Corners {
+        Corners {
+            color,
+            ..Corners::new(points)
+        }
+    }
+
+    pub fn clipped_to(self, least: glam::Vec2, most: glam::Vec2) -> Corners {
+        Corners {
+            clip: Some((least, most)),
+            ..self
+        }
+    }
+}

@@ -84,47 +84,68 @@ impl Geometry {
         let (top_left, top_right) = (corner(-1.0, -1.0), corner(1.0, -1.0));
         let (bottom_right, bottom_left) = (corner(1.0, 1.0), corner(-1.0, 1.0));
 
+        self.push_corners(&quad::Corners {
+            points: [top_left, top_right, bottom_right, bottom_left],
+            color: quad.color,
+            texture: quad.texture,
+            uv_min: quad.uv_min,
+            uv_max: quad.uv_max,
+            clip: quad.clip,
+        });
+    }
+
+    /// A four-cornered shape whose corners the game gives. Spec 0167.
+    ///
+    /// **The one path both of these take.** A quad works out four corners
+    /// and hands them here, so the vertices, the indices and the run
+    /// bookkeeping are written once. That bookkeeping is where a second
+    /// copy would hurt: a run is a stretch of consecutive indices and
+    /// getting its count wrong draws somebody else's triangles.
+    pub fn push_corners(&mut self, shape: &quad::Corners) {
+        // **The base is where the vertices have got to, not four times the
+        // quads.** The two agree today, because everything here puts in
+        // four corners, and that is the point: one is read off the buffer
+        // it indexes and the other is a second account of it. `num_quads`
+        // goes on counting quads, which is what three games and xanadu
+        // read it for.
+        let base = self.vertex_data.len() as u32;
+        let [top_left, top_right, bottom_right, bottom_left] = shape.points;
+
         self.vertex_data.extend(&[
             vertex::Vertex {
                 position: top_left.to_array(),
-                color: quad.color.to_array(),
-                uv: [quad.uv_min.x, quad.uv_min.y],
+                color: shape.color.to_array(),
+                uv: [shape.uv_min.x, shape.uv_min.y],
             },
             vertex::Vertex {
                 position: top_right.to_array(),
-                color: quad.color.to_array(),
-                uv: [quad.uv_max.x, quad.uv_min.y],
+                color: shape.color.to_array(),
+                uv: [shape.uv_max.x, shape.uv_min.y],
             },
             vertex::Vertex {
                 position: bottom_right.to_array(),
-                color: quad.color.to_array(),
-                uv: [quad.uv_max.x, quad.uv_max.y],
+                color: shape.color.to_array(),
+                uv: [shape.uv_max.x, shape.uv_max.y],
             },
             vertex::Vertex {
                 position: bottom_left.to_array(),
-                color: quad.color.to_array(),
-                uv: [quad.uv_min.x, quad.uv_max.y],
+                color: shape.color.to_array(),
+                uv: [shape.uv_min.x, shape.uv_max.y],
             },
         ]);
-        self.index_data.extend(&[
-            (self.num_quads * 4),
-            self.num_quads * 4 + 1,
-            self.num_quads * 4 + 2,
-            (self.num_quads * 4),
-            self.num_quads * 4 + 2,
-            self.num_quads * 4 + 3,
-        ]);
+        self.index_data
+            .extend(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         self.num_quads += 1;
 
         // A run wears one texture and one scissor, so either one changing
         // starts another draw.
         match self.runs.last_mut() {
-            Some(run) if run.texture == quad.texture && run.clip == quad.clip => run.count += 6,
+            Some(run) if run.texture == shape.texture && run.clip == shape.clip => run.count += 6,
             _ => self.runs.push(Run {
-                texture: quad.texture,
+                texture: shape.texture,
                 first: self.index_data.len() as u32 - 6,
                 count: 6,
-                clip: quad.clip,
+                clip: shape.clip,
             }),
         }
     }
@@ -177,6 +198,74 @@ mod tests {
             vec![(90.0, 45.0), (110.0, 45.0), (110.0, 55.0), (90.0, 55.0)]
         );
         assert_eq!(geometry.num_quads, 1);
+    }
+
+    /// Spec 0167: a shape keeps the corners it was given.
+    ///
+    /// **Which is the whole of what it is for.** A quad turns all four of
+    /// its edges together, so the one thing it cannot draw is a sloping
+    /// side with a level one above it, and that is the band a silhouette
+    /// is made of. The trapezoid here is exactly that: narrower at the top
+    /// than at the bottom, which no quad at any angle is.
+    #[test]
+    fn a_shape_keeps_the_corners_it_was_given() {
+        let mut geometry = Geometry::new();
+        let points = [
+            glam::vec2(45.0, 10.0),
+            glam::vec2(55.0, 10.0),
+            glam::vec2(70.0, 30.0),
+            glam::vec2(30.0, 30.0),
+        ];
+
+        geometry.push_corners(&quad::Corners::new(points));
+
+        assert_eq!(
+            corners(&geometry),
+            vec![(45.0, 10.0), (55.0, 10.0), (70.0, 30.0), (30.0, 30.0)]
+        );
+
+        // and the control: no quad draws this, because a quad's top edge
+        // and its bottom edge are the same length however it is turned
+        let top = points[1].x - points[0].x;
+        let bottom = points[2].x - points[3].x;
+
+        assert_ne!(
+            top, bottom,
+            "the shape under test is a rectangle, so it proves nothing"
+        );
+    }
+
+    /// Spec 0167: a quad and a shape are one path, so they gather into
+    /// one draw.
+    ///
+    /// **A run is a stretch of consecutive indices**, and the count is
+    /// the part a second copy of the bookkeeping would get wrong. Six
+    /// indices each and one run between them says both went through the
+    /// same arithmetic.
+    #[test]
+    fn a_quad_and_a_shape_draw_together() {
+        let mut geometry = Geometry::new();
+
+        geometry.push_quad(&Quad::new((10.0, 10.0).into(), (4.0, 4.0).into()));
+        geometry.push_corners(&quad::Corners::new([
+            glam::vec2(0.0, 0.0),
+            glam::vec2(8.0, 1.0),
+            glam::vec2(8.0, 9.0),
+            glam::vec2(0.0, 7.0),
+        ]));
+
+        assert_eq!(geometry.runs().len(), 1, "two draws for one texture");
+        assert_eq!(geometry.runs()[0].count, 12);
+        assert_eq!(geometry.num_quads, 2);
+
+        // **The second shape indexes its own corners.** Four to seven,
+        // read off the vertex buffer rather than worked out from a count
+        // kept beside it.
+        assert_eq!(
+            geometry.index_data()[6..],
+            [4, 5, 6, 4, 6, 7],
+            "the second shape is drawn out of the first one's corners"
+        );
     }
 
     #[test]
