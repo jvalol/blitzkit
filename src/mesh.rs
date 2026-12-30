@@ -769,6 +769,70 @@ impl Default for Transform {
 #[cfg(test)]
 mod tests {
 
+    /// Spec 0169. The same triangles trace the same edges, wherever their
+    /// corners have moved to.
+    ///
+    /// This is what lets a mesh handed over with the index list it already
+    /// has keep the edges it already has, instead of tracing them again:
+    /// for xanadu's baths that trace was 4.9 ms of the 6.5 one upload cost,
+    /// since it ran once to decide the fit and once to write the result.
+    ///
+    /// A sheet of water is the case: every corner moves every frame and not
+    /// one of them changes which corner it is joined to.
+    #[test]
+    fn the_same_triangles_trace_the_same_edges() {
+        use super::*;
+
+        let corner = |x: f32, y: f32| Vertex {
+            position: [x, y, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+        };
+
+        let flat = MeshData {
+            vertices: vec![
+                corner(0.0, 0.0),
+                corner(1.0, 0.0),
+                corner(1.0, 1.0),
+                corner(0.0, 1.0),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+
+        // the same sheet with every corner somewhere else, which is a frame
+        // of water
+        let waved = MeshData {
+            vertices: vec![
+                corner(0.0, 0.3),
+                corner(1.0, -0.2),
+                corner(1.2, 1.4),
+                corner(-0.1, 0.9),
+            ],
+            indices: flat.indices.clone(),
+        };
+
+        assert_eq!(
+            flat.edges(),
+            waved.edges(),
+            "a sheet whose corners moved traces different edges, so a mesh \
+             cannot keep the ones it has when its triangles are unchanged"
+        );
+
+        // and the control, without which the above holds for a trace that
+        // reads nothing at all
+        let folded = MeshData {
+            indices: vec![0, 1, 2, 1, 2, 3],
+            ..flat.clone()
+        };
+
+        assert_ne!(
+            flat.edges(),
+            folded.edges(),
+            "two different lists of triangles trace the same edges, so this \
+             test says nothing about either"
+        );
+    }
+
     /// Spec 0168. A ball is the one field whose answer is known everywhere,
     /// so it is what the carving is measured against.
     fn ball(point: Vec3) -> f32 {

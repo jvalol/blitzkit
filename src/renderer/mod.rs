@@ -2912,19 +2912,34 @@ impl Renderer {
             device,
             queue,
             meshes,
+            pooled_indices,
             ..
         } = self;
         let Some(mesh) = meshes.get_mut(id.0) else {
             return;
         };
 
+        // **A surface that moves is the same triangles in new places**, and
+        // the edges are traced from the triangles alone. Spec 0169.
+        //
+        // This is the one path that runs every frame, for water above all,
+        // and tracing the edges of a sheet of 24,000 nodes was 4.9 ms of
+        // the 6.5 that one upload cost: once here to decide the fit and
+        // once again in `patch`. A mesh handed over with the list it was
+        // handed last time has the edges it already has, and the compare
+        // that says so is a memcmp against the pool.
+        let was = mesh.first_index as usize;
+        let same_triangles = data.indices.len() as u32 == mesh.index_count
+            && pooled_indices[was..was + data.indices.len()] == data.indices[..];
+
         // **The edges are counted before the fit is decided**, because a
         // mesh with no more triangles than before can still have more
         // edges: a sheet folded into a box has the same count and shares
-        // fewer sides. Spec 0153.
+        // fewer sides. Spec 0153. Not asked when the triangles are the ones
+        // already there, since then the count is the count it has.
         let fits = data.indices.len() as u32 <= mesh.index_count
             && data.vertices.len() as u32 <= mesh.vertex_count
-            && data.edges().len() as u32 <= mesh.edge_count;
+            && (same_triangles || data.edges().len() as u32 <= mesh.edge_count);
         let put = Put {
             first_vertex: mesh.first_vertex,
             first_index: mesh.first_index,
@@ -2945,7 +2960,7 @@ impl Renderer {
         // the tesseract on every single frame, so appending would grow the
         // pool for as long as the game ran.
         let put = if fits {
-            self.patch(put, data)
+            self.patch(put, data, same_triangles)
         } else {
             self.pool(data)
         };
@@ -3031,19 +3046,31 @@ impl Renderer {
     /// triangle count builds a tree of about the same size, so this is the
     /// exception rather than the rule. `an_updated_mesh_does_not_grow_the_
     /// pools_for_ever` is what holds that.
-    fn patch(&mut self, put: Put, data: &MeshData) -> Put {
+    fn patch(&mut self, put: Put, data: &MeshData, same_triangles: bool) -> Put {
         let (v, i) = (put.first_vertex as usize, put.first_index as usize);
 
         self.pooled_vertices[v..v + data.vertices.len()].copy_from_slice(&data.vertices);
-        self.pooled_indices[i..i + data.indices.len()].copy_from_slice(&data.indices);
+
+        if !same_triangles {
+            self.pooled_indices[i..i + data.indices.len()].copy_from_slice(&data.indices);
+        }
 
         // **The edges are written here and asked to fit by `update_mesh`**,
         // per spec 0153, so a mesh rebuilt every frame traces what it is
-        // now rather than what it was when it was made.
-        let edges = data.edges();
-        let e = put.first_edge as usize;
+        // now rather than what it was when it was made. Spec 0169 leaves
+        // both out where the triangles handed over are the ones already in
+        // the pool: the trace reads the index list and nothing else, so it
+        // would write back what it just read.
+        let edge_count = if same_triangles {
+            put.edge_count
+        } else {
+            let edges = data.edges();
+            let e = put.first_edge as usize;
 
-        self.pooled_edges[e..e + edges.len()].copy_from_slice(&edges);
+            self.pooled_edges[e..e + edges.len()].copy_from_slice(&edges);
+
+            edges.len() as u32
+        };
 
         // **The nodes are asked whether they fit and the triangle order is
         // not**, because the order is one number a triangle and `fits` has
@@ -3062,16 +3089,26 @@ impl Renderer {
 
             Put {
                 node_count: put.node_count,
-                edge_count: edges.len() as u32,
+                edge_count,
                 ..put
             }
         } else {
             let first_node = self.pooled_nodes.len() as u32;
             let first_tri = self.pooled_tris.len() as u32;
 
+            // **And a quarter more than it needs**, per spec 0169, because
+            // the count wobbles with the surface and a range given back is
+            // a range lost.
+            //
+            // A tree over the same triangles in new places can want a
+            // different number of boxes, and the baths' water wanted a
+            // handful more most frames: 345 regrows in eight seconds, each
+            // one abandoning its range, appending another, and sending the
+            // whole pool of 8.8 million nodes back to the card. That is the
+            // 26 ms frame in a room that otherwise costs four.
             self.pooled_nodes.extend(std::iter::repeat_n(
                 crate::bvh::Node::default(),
-                nodes.len(),
+                room_for_a_tree(nodes.len()),
             ));
             self.pooled_tris
                 .extend(std::iter::repeat_n(0u32, order.len()));
@@ -3087,6 +3124,7 @@ impl Renderer {
                 first_node,
                 first_tri,
                 node_count: self.pooled_nodes.len() as u32 - first_node,
+                edge_count,
                 ..put
             }
         };
@@ -3128,20 +3166,27 @@ impl Renderer {
                 v,
                 data.vertices.len(),
             );
-            write_range(
-                queue,
-                &self.pool_indices,
-                &self.pooled_indices,
-                i,
-                data.indices.len(),
-            );
-            write_range(
-                queue,
-                &self.pool_edges,
-                &self.pooled_edges,
-                put.first_edge as usize,
-                out.edge_count as usize,
-            );
+            // **And the two the triangles decide are left where they
+            // are when the triangles have not changed**, per spec 0169.
+            // Nothing above wrote to either, so a write here would carry
+            // what is already on the card back onto it: for the baths'
+            // water that is half a megabyte a frame of each.
+            if !same_triangles {
+                write_range(
+                    queue,
+                    &self.pool_indices,
+                    &self.pooled_indices,
+                    i,
+                    data.indices.len(),
+                );
+                write_range(
+                    queue,
+                    &self.pool_edges,
+                    &self.pooled_edges,
+                    put.first_edge as usize,
+                    out.edge_count as usize,
+                );
+            }
             write_range(
                 queue,
                 &self.pool_nodes,
@@ -6694,6 +6739,25 @@ fn in_what_order(camera: &Camera, mirrors: &[Mirror]) -> Vec<(TextureId, Camera)
     out
 }
 
+/// How much room a mesh's tree is given when it outgrows the room it had,
+/// per spec 0169.
+///
+/// **A quarter more than it needs, because the count wobbles.** A tree over
+/// the same triangles in new places can want a different number of boxes,
+/// and a surface rebuilt every frame moves every frame: xanadu's baths
+/// wanted a handful more most frames, drifting from 3,427 to 3,631 boxes
+/// over eight seconds. Each of those wants abandoned a range, appended
+/// another, and sent the whole pool of 8.8 million nodes back to the card,
+/// 345 times in those eight seconds, which is a 26 ms frame in a room that
+/// otherwise costs four.
+///
+/// A quarter covers that drift several times over and is paid once, in
+/// nodes that are never read: the traversal starts at the root and follows
+/// the children it is given, so what is past the tree is not walked.
+fn room_for_a_tree(nodes: usize) -> usize {
+    nodes + nodes / 4
+}
+
 fn create_buffer(
     device: &wgpu::Device,
     size: wgpu::BufferAddress,
@@ -9152,6 +9216,36 @@ pub struct Counted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 0169: a tree that outgrew its place is given room to wobble in.
+    ///
+    /// The number that has to be covered is the drift measured in xanadu's
+    /// baths, 3,427 boxes to 3,631 over eight seconds, which was 345 regrows
+    /// and a whole pool sent back to the card on each. A quarter covers it
+    /// more than three times over.
+    ///
+    /// And the half that keeps it honest: room is room, so it is never less
+    /// than what it is asked to hold. An empty tree asks for nothing and is
+    /// given nothing, which is the one case where those two agree.
+    #[test]
+    fn a_regrown_tree_has_room_to_wobble() {
+        assert!(
+            room_for_a_tree(3427) >= 3631,
+            "a tree of 3,427 boxes is given {} and the baths drifted to \
+             3,631, so the pool goes back to the card again",
+            room_for_a_tree(3427)
+        );
+
+        for nodes in [0, 1, 2, 3, 7, 100, 3427, 8187, 1_000_000] {
+            assert!(
+                room_for_a_tree(nodes) >= nodes,
+                "a tree of {} boxes is given room for {}, which is less than \
+                 it holds",
+                nodes,
+                room_for_a_tree(nodes)
+            );
+        }
+    }
 
     /// Every derivative in the mesh shader is asked before its function
     /// has branched.
