@@ -340,6 +340,13 @@ pub struct Renderer {
     /// whenever a pool grows out of the buffer the group names.
     trace_layout: wgpu::BindGroupLayout,
     trace_stale: bool,
+    /// Whether the frame before this one put a wireframe up, per spec 0170.
+    ///
+    /// A game updates its meshes before it builds the frame, so this is the
+    /// only answer there is at the time one is handed over. It is the right
+    /// one on every frame but the first after the key is pressed, and that
+    /// one is covered by tracing what is stale before the pass draws.
+    tracing: bool,
     /// What the mesh pool has cost, per spec 0149.
     pooling: Pooling,
     /// Spec 0075: the same pair, shaded as water.
@@ -504,6 +511,10 @@ struct GpuMesh {
     /// Whether that box is a statement about this mesh's faces or only about
     /// how much room it takes up. See `MeshData::is_box`.
     boxy: bool,
+    /// Whether the edges in its range are the edges of the triangles it
+    /// holds now, per spec 0170. False everywhere until a mesh is rebuilt
+    /// with no wireframe up, which is when the trace is left undone.
+    edges_stale: bool,
 }
 
 /// What asking the surface for a frame came back with, as what to do about it.
@@ -1828,6 +1839,7 @@ impl Renderer {
             trace_bind_group,
             trace_layout,
             trace_stale: false,
+            tracing: false,
             pooling: Pooling::default(),
             water_pipelines,
             meshes: Vec::new(),
@@ -2702,6 +2714,7 @@ impl Renderer {
             sky: false,
             over: 0,
             airless: false,
+            edges_stale: false,
         });
 
         MeshId(self.meshes.len() - 1)
@@ -2908,6 +2921,7 @@ impl Renderer {
     pub fn update_mesh(&mut self, id: MeshId, data: &MeshData) {
         // the device and the queue are read while a mesh is held mutably, which
         // is three fields of one struct rather than the whole of it
+        let tracing = self.tracing;
         let Renderer {
             device,
             queue,
@@ -2937,9 +2951,12 @@ impl Renderer {
         // edges: a sheet folded into a box has the same count and shares
         // fewer sides. Spec 0153. Not asked when the triangles are the ones
         // already there, since then the count is the count it has.
+        // **And the edges are not counted at all with no wireframe up**,
+        // per spec 0170, since nothing is about to be written into their
+        // range for the count to have to fit.
         let fits = data.indices.len() as u32 <= mesh.index_count
             && data.vertices.len() as u32 <= mesh.vertex_count
-            && (same_triangles || data.edges().len() as u32 <= mesh.edge_count);
+            && (same_triangles || !tracing || data.edges().len() as u32 <= mesh.edge_count);
         let put = Put {
             first_vertex: mesh.first_vertex,
             first_index: mesh.first_index,
@@ -2960,7 +2977,7 @@ impl Renderer {
         // the tesseract on every single frame, so appending would grow the
         // pool for as long as the game ran.
         let put = if fits {
-            self.patch(put, data, same_triangles)
+            self.patch(put, data, same_triangles, tracing)
         } else {
             self.pool(data)
         };
@@ -2978,6 +2995,12 @@ impl Renderer {
         mesh.first_tri = put.first_tri;
         mesh.index_count = data.indices.len() as u32;
         mesh.vertex_count = data.vertices.len() as u32;
+        // **And whether its lines are older than its triangles.** Left
+        // alone where the triangles did not change, since then whatever
+        // was true of them still is. Spec 0170.
+        if !same_triangles {
+            mesh.edges_stale = !tracing;
+        }
         mesh.bounds = data.bounds();
         mesh.boxy = data.is_box();
     }
@@ -3046,7 +3069,7 @@ impl Renderer {
     /// triangle count builds a tree of about the same size, so this is the
     /// exception rather than the rule. `an_updated_mesh_does_not_grow_the_
     /// pools_for_ever` is what holds that.
-    fn patch(&mut self, put: Put, data: &MeshData, same_triangles: bool) -> Put {
+    fn patch(&mut self, put: Put, data: &MeshData, same_triangles: bool, tracing: bool) -> Put {
         let (v, i) = (put.first_vertex as usize, put.first_index as usize);
 
         self.pooled_vertices[v..v + data.vertices.len()].copy_from_slice(&data.vertices);
@@ -3061,15 +3084,19 @@ impl Renderer {
         // both out where the triangles handed over are the ones already in
         // the pool: the trace reads the index list and nothing else, so it
         // would write back what it just read.
-        let edge_count = if same_triangles {
-            put.edge_count
-        } else {
+        // **And not at all with no wireframe up**, per spec 0170: a mesh
+        // whose trace is left undone is marked for it and traced when one
+        // is asked for.
+        let traced = !same_triangles && tracing;
+        let edge_count = if traced {
             let edges = data.edges();
             let e = put.first_edge as usize;
 
             self.pooled_edges[e..e + edges.len()].copy_from_slice(&edges);
 
             edges.len() as u32
+        } else {
+            put.edge_count
         };
 
         // **The nodes are asked whether they fit and the triangle order is
@@ -3179,6 +3206,9 @@ impl Renderer {
                     i,
                     data.indices.len(),
                 );
+            }
+
+            if traced {
                 write_range(
                     queue,
                     &self.pool_edges,
@@ -3229,6 +3259,75 @@ impl Renderer {
             .collect();
 
         crate::bvh::build(&boxes)
+    }
+
+    /// Traces every mesh whose edges are older than its triangles, per spec
+    /// 0170, and puts them where the wireframe pass will look.
+    ///
+    /// **From the index pool and not from a `MeshData`**, because the
+    /// renderer never kept one: what a mesh holds is the range it was
+    /// written into, which is the same list the trace reads.
+    ///
+    /// A trace that still fits its range is written over it. One that does
+    /// not takes a new range at the end, the way a tree that outgrew its
+    /// own does, and the old one is left where it is.
+    fn trace_what_was_left(&mut self) {
+        let stale: Vec<usize> = self
+            .meshes
+            .iter()
+            .enumerate()
+            .filter(|(_, mesh)| mesh.edges_stale)
+            .map(|(n, _)| n)
+            .collect();
+
+        for n in stale {
+            let mesh = &self.meshes[n];
+            let (at, count) = (mesh.first_index as usize, mesh.index_count as usize);
+            let edges = crate::mesh::edges_of(&self.pooled_indices[at..at + count]);
+            let fits = edges.len() as u32 <= mesh.edge_count;
+            let first_edge = if fits {
+                mesh.first_edge
+            } else {
+                self.pooled_edges.len() as u32
+            };
+
+            if fits {
+                let e = first_edge as usize;
+
+                self.pooled_edges[e..e + edges.len()].copy_from_slice(&edges);
+            } else {
+                self.pooled_edges.extend_from_slice(&edges);
+            }
+
+            let mesh = &mut self.meshes[n];
+
+            mesh.first_edge = first_edge;
+            mesh.edge_count = edges.len() as u32;
+            mesh.edges_stale = false;
+
+            let put = Pooled {
+                vertices: self.meshes[n].first_vertex as usize
+                    * std::mem::size_of::<crate::mesh::Vertex>(),
+                indices: at * std::mem::size_of::<u32>(),
+                edges: first_edge as usize * std::mem::size_of::<u32>(),
+                nodes: self.meshes[n].first_node as usize * std::mem::size_of::<crate::bvh::Node>(),
+                tris: self.meshes[n].first_tri as usize * std::mem::size_of::<u32>(),
+            };
+
+            if fits {
+                let queue = &self.queue;
+
+                write_range(
+                    queue,
+                    &self.pool_edges,
+                    &self.pooled_edges,
+                    first_edge as usize,
+                    edges.len(),
+                );
+            } else {
+                self.upload_pool(put);
+            }
+        }
     }
 
     /// Writes a tree into the pools at a place, shifting what it names.
@@ -4232,6 +4331,19 @@ impl Renderer {
         if let Some(ink) = scene.wireframing() {
             self.queue
                 .write_buffer(&self.ink_buffer, 0, bytemuck::cast_slice(&ink.to_array()));
+        }
+
+        // **And whatever was rebuilt while nobody was tracing is traced
+        // now**, per spec 0170. A game hands its meshes over before it
+        // builds the frame, so the answer `update_mesh` had was the frame
+        // before this one: on the frame the key goes down it was no, and
+        // what that leaves is a handful of surfaces carrying the lines of
+        // an older shape. The scan is over the meshes and not their
+        // triangles, and only what is marked is traced.
+        self.tracing = scene.wireframing().is_some();
+
+        if self.tracing {
+            self.trace_what_was_left();
         }
 
         // what the light can see, first of all. Skipped when nothing is drawn in

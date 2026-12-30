@@ -102,10 +102,22 @@ impl MeshData {
     /// is false for every mesh in this engine that has a hard edge. The
     /// doubled line costs a vertex pass and looks identical.
     pub fn edges(&self) -> Vec<u32> {
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
+        edges_of(&self.indices)
+    }
+}
 
-        for triangle in self.indices.as_chunks::<3>().0 {
+/// The same, over a list of triangles that is not a `MeshData`.
+///
+/// **Because the renderer has the triangles and not the mesh**, per spec
+/// 0170. A mesh whose trace was left undone while no wireframe was up is
+/// traced when one is asked for, and by then the only copy of what it holds
+/// is the index pool it was written into.
+pub fn edges_of(indices: &[u32]) -> Vec<u32> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+
+    {
+        for triangle in indices.as_chunks::<3>().0 {
             for (a, b) in [
                 (triangle[0], triangle[1]),
                 (triangle[1], triangle[2]),
@@ -122,10 +134,12 @@ impl MeshData {
                 }
             }
         }
-
-        out
     }
 
+    out
+}
+
+impl MeshData {
     /// The box this mesh fits inside, so a game can build a collider from what
     /// it draws rather than typing the numbers twice. See spec 0014.
     pub fn bounds(&self) -> crate::collision::Aabb {
@@ -768,6 +782,51 @@ impl Default for Transform {
 
 #[cfg(test)]
 mod tests {
+
+    /// Spec 0170. A list of triangles traces the edges the mesh holding it
+    /// does.
+    ///
+    /// The renderer traces a mesh whose lines were left undone from the
+    /// index pool, which is all it kept: this is the two ways of asking
+    /// agreeing, so a mesh traced late is traced the same as one traced at
+    /// the upload.
+    #[test]
+    fn a_list_of_triangles_traces_what_the_mesh_does() {
+        use super::*;
+
+        let corner = |x: f32, y: f32| Vertex {
+            position: [x, y, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+        };
+
+        for indices in [
+            vec![],
+            vec![0, 1, 2],
+            vec![0, 1, 2, 0, 2, 3],
+            vec![0, 1, 2, 1, 2, 3, 2, 3, 0],
+            // a side given both ways round, which is two triangles sharing
+            // it and one line
+            vec![0, 1, 2, 2, 1, 3],
+        ] {
+            let data = MeshData {
+                vertices: vec![
+                    corner(0.0, 0.0),
+                    corner(1.0, 0.0),
+                    corner(1.0, 1.0),
+                    corner(0.0, 1.0),
+                ],
+                indices: indices.clone(),
+            };
+
+            assert_eq!(
+                edges_of(&indices),
+                data.edges(),
+                "a list of {} triangles traces different edges on its own than it does in a mesh, so a mesh traced late is traced wrong",
+                indices.len() / 3
+            );
+        }
+    }
 
     /// Spec 0169. The same triangles trace the same edges, wherever their
     /// corners have moved to.
