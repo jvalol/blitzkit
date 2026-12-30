@@ -6,6 +6,40 @@
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 
+/// The most cells [`MeshData::carved`] will walk, however fine a spacing it
+/// is given. Four million f32 corners is sixteen megabytes, which is a lot to
+/// want and not enough to hurt.
+const MOST_CELLS: f32 = 4_000_000.0;
+
+/// The eight corners of a grid cell, as steps along each axis from its
+/// lowest corner, and the twelve edges between them. Read by
+/// [`MeshData::carved`].
+const CORNERS: [(usize, usize, usize); 8] = [
+    (0, 0, 0),
+    (1, 0, 0),
+    (0, 1, 0),
+    (1, 1, 0),
+    (0, 0, 1),
+    (1, 0, 1),
+    (0, 1, 1),
+    (1, 1, 1),
+];
+
+const EDGES: [(usize, usize); 12] = [
+    (0, 1),
+    (2, 3),
+    (4, 5),
+    (6, 7),
+    (0, 2),
+    (1, 3),
+    (4, 6),
+    (5, 7),
+    (0, 4),
+    (1, 5),
+    (2, 6),
+    (3, 7),
+];
+
 /// A corner of a mesh. Arrays rather than glam types, because this goes
 /// straight to the GPU and `Vec3` would pad it, per spec 0007.
 #[repr(C)]
@@ -284,6 +318,152 @@ impl MeshData {
                 // counter-clockwise around u crossed into v, which is the
                 // normal above, per spec 0009
                 indices.extend_from_slice(&[a, b, b + 1, a, b + 1, a + 1]);
+            }
+        }
+
+        Self::new(vertices, indices)
+    }
+
+    /// A mesh built from a field rather than from a formula: the skin where
+    /// `distance` crosses zero, found by walking a grid of cells `apart`
+    /// across the box from `low` to `high`. See spec 0168.
+    ///
+    /// `distance` is negative inside the shape, positive outside it, and it is
+    /// asked for points on the grid's corners and a little either side of the
+    /// skin. A shape that reaches outside the box is cut off at the box's
+    /// faces and left open there, since nothing was measured beyond them.
+    ///
+    /// **A spacing and not a count**, so a box stretched along one axis is
+    /// walked in more cells rather than longer ones, and the cells stay cubes
+    /// whatever shape the box is. The box grows to a whole number of them. A
+    /// spacing so fine that the grid would not fit in `MOST_CELLS` is coarsened
+    /// until it does, rather than filling the machine.
+    ///
+    /// One corner per cell rather than one per crossing, which is what makes
+    /// this short: a cell the skin passes through gets a single point, placed
+    /// at the middle of where the skin met its edges, and four such points
+    /// around a grid edge the skin crosses make a quad. Normals come from the
+    /// field's own slope, so a shape made of several parts is lit as one
+    /// surface with no seam where they meet.
+    pub fn carved(low: Vec3, high: Vec3, apart: f32, distance: impl Fn(Vec3) -> f32) -> Self {
+        let across = (high - low).max(Vec3::splat(f32::MIN_POSITIVE));
+        let apart = apart
+            .max(f32::MIN_POSITIVE)
+            .max((across.x * across.y * across.z / MOST_CELLS).cbrt());
+        let steps = across
+            .to_array()
+            .map(|wide| (wide / apart).ceil().max(1.0) as usize);
+        let span = steps.map(|n| n + 1);
+
+        let corner =
+            |i: usize, j: usize, k: usize| low + Vec3::new(i as f32, j as f32, k as f32) * apart;
+        let of = |i: usize, j: usize, k: usize| (i * span[1] + j) * span[2] + k;
+        let cell = |c: [usize; 3]| (c[0] * steps[1] + c[1]) * steps[2] + c[2];
+
+        let mut field = Vec::with_capacity(span[0] * span[1] * span[2]);
+        for i in 0..span[0] {
+            for j in 0..span[1] {
+                for k in 0..span[2] {
+                    field.push(distance(corner(i, j, k)));
+                }
+            }
+        }
+
+        // where the skin met this cell's twelve edges, averaged, or nothing at
+        // all if it missed the cell
+        let middle = |i: usize, j: usize, k: usize| {
+            let (mut found, mut count) = (Vec3::ZERO, 0.0f32);
+
+            for (a, b) in EDGES.iter().copied() {
+                let (first, second) = (CORNERS[a], CORNERS[b]);
+                let at = |c: (usize, usize, usize)| corner(i + c.0, j + c.1, k + c.2);
+                let (from, to) = (
+                    field[of(i + first.0, j + first.1, k + first.2)],
+                    field[of(i + second.0, j + second.1, k + second.2)],
+                );
+                if (from < 0.0) == (to < 0.0) {
+                    continue;
+                }
+
+                found += at(first) + (at(second) - at(first)) * (from / (from - to));
+                count += 1.0;
+            }
+
+            (count > 0.0).then(|| found / count)
+        };
+
+        let reach = apart * 0.5;
+        let mut vertices: Vec<Vertex> = Vec::new();
+        let mut at_cell = vec![u32::MAX; steps[0] * steps[1] * steps[2]];
+        for i in 0..steps[0] {
+            for j in 0..steps[1] {
+                for k in 0..steps[2] {
+                    let Some(point) = middle(i, j, k) else {
+                        continue;
+                    };
+
+                    // the field's own slope, which is the way out of the shape
+                    let slope = Vec3::new(
+                        distance(point + Vec3::X * reach) - distance(point - Vec3::X * reach),
+                        distance(point + Vec3::Y * reach) - distance(point - Vec3::Y * reach),
+                        distance(point + Vec3::Z * reach) - distance(point - Vec3::Z * reach),
+                    );
+
+                    at_cell[cell([i, j, k])] = vertices.len() as u32;
+                    vertices.push(Vertex::new(
+                        point.to_array(),
+                        slope.normalize_or_zero().to_array(),
+                        // a carved shape has no seam to run a parameter from,
+                        // so where it sits across and up the box is what there is
+                        [(point.x - low.x) / across.x, (point.y - low.y) / across.y],
+                    ));
+                }
+            }
+        }
+
+        // a grid edge the skin crosses has four cells round it, each holding
+        // one corner, and those four are a quad facing the way the field rises
+        let mut indices = Vec::new();
+        for axis in 0..3 {
+            // the two axes that turn into each other round this one, so the
+            // four come out counter-clockwise seen from outside, per spec 0009
+            let (p, q) = [(1usize, 2usize), (2, 0), (0, 1)][axis];
+
+            for i in 1..span[0] {
+                for j in 1..span[1] {
+                    for k in 1..span[2] {
+                        let mut next = [i, j, k];
+                        next[axis] += 1;
+                        if next[axis] > steps[axis] {
+                            continue;
+                        }
+
+                        let from = field[of(i, j, k)];
+                        if (from < 0.0) == (field[of(next[0], next[1], next[2])] < 0.0) {
+                            continue;
+                        }
+
+                        let mut quad = [0u32; 4];
+                        for (corner, (dp, dq)) in
+                            quad.iter_mut().zip([(1, 1), (0, 1), (0, 0), (1, 0)])
+                        {
+                            let mut round = [i, j, k];
+                            round[p] -= dp;
+                            round[q] -= dq;
+                            *corner = at_cell[cell(round)];
+                        }
+                        if quad.contains(&u32::MAX) {
+                            continue;
+                        }
+                        if from > 0.0 {
+                            quad.reverse();
+                        }
+
+                        indices.extend_from_slice(&[
+                            quad[0], quad[1], quad[2], quad[0], quad[2], quad[3],
+                        ]);
+                    }
+                }
             }
         }
 
@@ -588,6 +768,83 @@ impl Default for Transform {
 
 #[cfg(test)]
 mod tests {
+
+    /// Spec 0168. A ball is the one field whose answer is known everywhere,
+    /// so it is what the carving is measured against.
+    fn ball(point: Vec3) -> f32 {
+        point.length() - 0.4
+    }
+
+    /// Spec 0168. Every corner the carving puts down sits on the skin, to
+    /// within the error linear interpolation along a cell's edge leaves.
+    #[test]
+    fn a_carved_ball_is_round() {
+        let mesh = MeshData::carved(Vec3::splat(-0.5), Vec3::splat(0.5), 1.0 / 24.0, ball);
+
+        assert!(mesh.triangle_count() > 500, "{}", mesh.triangle_count());
+        for vertex in &mesh.vertices {
+            let off = ball(Vec3::from(vertex.position)).abs();
+            assert!(off < 0.004, "a corner is {} off the skin", off);
+        }
+    }
+
+    /// Spec 0168. A triangle wound the wrong way is culled and draws
+    /// nothing, so the winding is worth proving rather than looking at.
+    #[test]
+    fn a_carved_ball_faces_out() {
+        let mesh = MeshData::carved(Vec3::splat(-0.5), Vec3::splat(0.5), 1.0 / 24.0, ball);
+
+        for corners in mesh.indices.as_chunks::<3>().0 {
+            let at = corners.map(|c| Vec3::from(mesh.vertices[c as usize].position));
+            let wound = (at[1] - at[0]).cross(at[2] - at[0]);
+            let out = (at[0] + at[1] + at[2]) / 3.0;
+
+            assert!(wound.dot(out) > 0.0, "a triangle at {} faces inward", out);
+            assert!(
+                Vec3::from(mesh.vertices[corners[0] as usize].normal).dot(out) > 0.0,
+                "a normal at {} points inward",
+                out,
+            );
+        }
+    }
+
+    /// Spec 0168. A shape well inside its box is closed, which is every
+    /// side belonging to exactly two triangles.
+    #[test]
+    fn a_carved_shape_is_closed() {
+        let mesh = MeshData::carved(Vec3::splat(-0.5), Vec3::splat(0.5), 1.0 / 16.0, ball);
+
+        let mut sides = std::collections::HashMap::new();
+        for corners in mesh.indices.as_chunks::<3>().0 {
+            for pair in [[0, 1], [1, 2], [2, 0]] {
+                let (a, b) = (corners[pair[0]], corners[pair[1]]);
+                *sides.entry((a.min(b), a.max(b))).or_insert(0usize) += 1;
+            }
+        }
+
+        let open = sides.values().filter(|count| **count != 2).count();
+        assert_eq!(open, 0, "{open} sides of {} are not shared", sides.len());
+    }
+
+    /// Spec 0168. A spacing fine enough to fill the machine is coarsened
+    /// rather than taken at its word.
+    #[test]
+    fn a_carving_too_fine_to_fit_is_coarsened() {
+        let mesh = MeshData::carved(Vec3::splat(-0.5), Vec3::splat(0.5), 1e-6, ball);
+
+        assert!(mesh.vertices.len() < 4_000_000, "{}", mesh.vertices.len());
+        assert!(mesh.triangle_count() > 500, "{}", mesh.triangle_count());
+    }
+
+    /// Spec 0168. A field that is nowhere negative has no skin in the box,
+    /// and an empty mesh is the answer rather than a panic.
+    #[test]
+    fn a_field_with_nothing_in_it_carves_nothing() {
+        let mesh = MeshData::carved(Vec3::splat(-0.5), Vec3::splat(0.5), 1.0 / 8.0, |_| 1.0);
+
+        assert_eq!(mesh.triangle_count(), 0);
+        assert!(mesh.vertices.is_empty());
+    }
 
     /// Spec 0153. The cube is the shape the rig is made of and the one every
     /// wall in xanadu is, so it is the one worth counting exactly.
