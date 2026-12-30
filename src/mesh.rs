@@ -515,6 +515,42 @@ impl MeshData {
         Self::new(vertices, indices)
     }
 
+    /// The same mesh with every triangle on its own three vertices,
+    /// each carrying that triangle's own normal.
+    ///
+    /// What to reach for when the facets are the point. A mesh out of
+    /// [`MeshData::carved`] takes its normals from the field's own
+    /// slope, so a coarse cut of a smooth shape is lumpy rather than
+    /// faceted: the geometry steps and the shading does not, which
+    /// reads as a stain on the surface instead of a cut into it. This
+    /// throws the shared normals away and lights each triangle as the
+    /// flat thing it actually is.
+    ///
+    /// Three vertices a triangle and no sharing, so expect the vertex
+    /// count to rise. Nothing else about the mesh changes.
+    pub fn faceted(self) -> Self {
+        let mut vertices = Vec::with_capacity(self.indices.len());
+        let mut indices = Vec::with_capacity(self.indices.len());
+
+        for face in self.indices.as_chunks::<3>().0 {
+            let got = [
+                self.vertices[face[0] as usize],
+                self.vertices[face[1] as usize],
+                self.vertices[face[2] as usize],
+            ];
+            let at = got.map(|one| Vec3::from(one.position));
+            let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize_or_zero();
+
+            for mut one in got {
+                one.normal = normal.to_array();
+                indices.push(vertices.len() as u32);
+                vertices.push(one);
+            }
+        }
+
+        Self::new(vertices, indices)
+    }
+
     /// The same surface with holes cut in it, leaving ribbons along `u_lines`
     /// lines of constant u and `v_lines` lines of constant v. `thickness` is
     /// how much of the space between two lines a ribbon covers, from 0 to 1,
@@ -1186,6 +1222,59 @@ mod tests {
         assert!(uvs.contains(&[0.0, 0.0]));
         assert!(uvs.contains(&[1.0, 1.0]));
         assert!(uvs.contains(&[0.5, 0.5]));
+    }
+
+    /// Spec 0171: a faceted mesh lights each triangle flat.
+    ///
+    /// **Because a coarse carving was coming out stained.** The normals
+    /// a marching cut writes are the field's own slope, which is smooth
+    /// wherever the shape is, so a head cut at four millimetres had the
+    /// steps in its surface and none of them in its shading.
+    #[test]
+    fn faceted_gives_every_triangle_its_own_normal() {
+        // **A carved ball and not a cube.** A cube is already three
+        // vertices a triangle with a face normal on each, so it passes
+        // this whether or not the method does anything: taking the
+        // assignment out of `faceted` left the test green. A marching
+        // cut shares its corners and takes their normals off the
+        // field's slope, which is the case this is for.
+        let one = MeshData::carved(Vec3::splat(-1.2), Vec3::splat(1.2), 0.2, |at| {
+            at.length() - 1.0
+        });
+        let flat = one.clone().faceted();
+
+        assert!(
+            one.vertices.len() * 2 < one.indices.len(),
+            "a cut that shares nothing is not the case this is testing"
+        );
+
+        assert_eq!(
+            flat.indices.len(),
+            one.indices.len(),
+            "faceting changed how many triangles there are"
+        );
+        assert_eq!(
+            flat.vertices.len(),
+            one.indices.len(),
+            "a faceted mesh has three vertices a triangle and no sharing"
+        );
+
+        for face in flat.indices.as_chunks::<3>().0 {
+            let got = face.map(|n| flat.vertices[n as usize]);
+            let at = got.map(|one| Vec3::from(one.position));
+            let want = (at[1] - at[0]).cross(at[2] - at[0]).normalize_or_zero();
+
+            for one in got {
+                let normal = Vec3::from(one.normal);
+
+                assert!(
+                    normal.distance(want) < 1e-5,
+                    "a corner carries {:?} where its triangle faces {:?}",
+                    normal,
+                    want
+                );
+            }
+        }
     }
 
     #[test]
