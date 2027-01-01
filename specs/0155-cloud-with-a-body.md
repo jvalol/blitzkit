@@ -100,7 +100,7 @@ in it.
 - A volume whose bytes do not match its size is refused. —
   `renderer::asked::a_volume_that_does_not_match_its_size_is_refused`
 - A second cloud in one frame is kept too, since spec 0157. —
-  `renderer::scene::tests::a_frame_holds_four_clouds`
+  `renderer::scene::tests::a_frame_holds_most_clouds_and_no_more`
 - A cloud pushed with no volume draws nothing. —
   `renderer::scene::tests::a_cloud_without_a_volume_is_not_drawn`
 - The pass asks for the depth the device gives it. —

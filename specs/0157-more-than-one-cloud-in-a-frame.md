@@ -79,8 +79,9 @@ a second cloud would have cost.
 
 ## Acceptance criteria
 
-- Four clouds are kept and a fifth is
-  dropped. — `renderer::scene::tests::a_frame_holds_four_clouds`
+- `MOST_CLOUDS` are kept and the one after that is dropped. Four until
+  spec 0172 raised it to five. —
+  `renderer::scene::tests::a_frame_holds_most_clouds_and_no_more`
 - A cloud reading another field is not
   drawn. — `renderer::scene::tests::a_cloud_reading_another_field_is_not_drawn`
 - The walk covers every cloud's

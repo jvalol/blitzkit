@@ -8,7 +8,7 @@
 
 // How many a frame may carry. Said once in `renderer::scene` and again
 // here, because a shader cannot read a constant out of Rust.
-const CLOUDS: i32 = 4;
+const CLOUDS: i32 = 5;
 
 struct CloudOne {
     // xyz the middle of the shell from the eye, w how far its floor stands
@@ -42,7 +42,7 @@ struct Cloud {
     // xyz where the eye is in the world, which only the field is read
     // with, w how many of the clouds below are to be walked
     eye: vec4<f32>,
-    clouds: array<CloudOne, 4>,
+    clouds: array<CloudOne, 5>,
 };
 
 // How far apart two samples down a ray stand for a field laid at the

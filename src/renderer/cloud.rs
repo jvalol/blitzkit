@@ -882,18 +882,24 @@ mod tests {
     fn both_passes_are_told_every_cloud() {
         let body = crate::renderer::CLOUD_BODY;
 
+        // **Both written off `MOST_CLOUDS` rather than off a 4.** A
+        // shader cannot read a constant out of Rust, so the number is
+        // said twice on purpose; this is the test that the two copies
+        // agree, and it cannot be that while it holds a third copy of
+        // its own. It held one, and raising the cap on 2027-01-01 was
+        // a one line change that failed here with the shader already
+        // right.
+        let most = crate::renderer::scene::MOST_CLOUDS;
+
         assert!(
-            body.contains("clouds: array<CloudOne, 4>"),
-            "the walk does not carry a frame's clouds"
-        );
-        assert_eq!(
-            crate::renderer::scene::MOST_CLOUDS,
-            4,
-            "the shader's array and the scene's cap have come apart"
+            body.contains(&format!("clouds: array<CloudOne, {}>", most)),
+            "the walk carries an array of some other size than the scene's {} clouds",
+            most
         );
         assert!(
-            body.contains("const CLOUDS: i32 = 4;"),
-            "the shader's own count does not match its array"
+            body.contains(&format!("const CLOUDS: i32 = {};", most)),
+            "the shader's own count is not the scene's {}",
+            most
         );
         assert!(
             body.contains(&format!("const FADES_OVER: f32 = {};", FADES_OVER)),

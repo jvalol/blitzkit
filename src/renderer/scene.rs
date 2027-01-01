@@ -2372,11 +2372,24 @@ impl Mirror {
 ///
 /// How many clouds one frame may carry. Spec 0157.
 ///
-/// **Four because the uniform holds four**, and the uniform holds four
-/// because every cloud a sample stands in is a read of the field at that
-/// sample and a game with a dozen of them has built a second renderer by
+/// **As many as the uniform holds**, and the uniform holds few because
+/// every cloud a sample stands in is a read of the field at that sample
+/// and a game with a dozen of them has built a second renderer by
 /// accident.
-pub const MOST_CLOUDS: usize = 4;
+///
+/// **Five since 2027-01-01, for the fifth that was being dropped.**
+/// [`Scene::push_cloud`] takes the first this many and says nothing
+/// about the rest, which is right for a game that asks for too much and
+/// wrong as a way of finding out you are over: xanadu's sky hangs three
+/// decks and a body, and the glitter over its bridge's growing edge was
+/// the fifth, so for the six seconds a span winds out a sky deck
+/// silently went missing. Nobody saw it while it was six seconds.
+///
+/// It is not free and it is not dear either. The walk runs
+/// `min(how many the frame carries, CLOUDS)` times a sample, so a frame
+/// with four in it costs exactly what it did; only a frame that
+/// actually carries five pays for five.
+pub const MOST_CLOUDS: usize = 5;
 
 /// A fire with a body, per spec 0166.
 ///
@@ -5416,14 +5429,19 @@ mod tests {
         }
     }
 
-    /// Spec 0157. Four are kept and walked together; a fifth is dropped,
-    /// because a frame that quietly grew a pass is worse than one that
-    /// quietly lost a cloud.
+    /// Spec 0157, and spec 0172 for the number. [`MOST_CLOUDS`] are kept
+    /// and walked together; the one after that is dropped, because a
+    /// frame that quietly grew a pass is worse than one that quietly
+    /// lost a cloud.
+    ///
+    /// **Written off `MOST_CLOUDS` and not off a four.** Spec 0172
+    /// raised it to five and this said four in its name, its loop and
+    /// its answer.
     #[test]
-    fn a_frame_holds_four_clouds() {
+    fn a_frame_holds_most_clouds_and_no_more() {
         let mut scene = Scene::default();
 
-        for n in 0..6 {
+        for n in 0..MOST_CLOUDS + 2 {
             scene.push_cloud(Cloud {
                 ceiling: 1400.0 + n as f32,
                 ..a_cloud()
@@ -5431,12 +5449,25 @@ mod tests {
         }
 
         let held: Vec<f32> = scene.clouds().map(|one| one.ceiling).collect();
+        let want: Vec<f32> = (0..MOST_CLOUDS).map(|n| 1400.0 + n as f32).collect();
 
         assert_eq!(
-            held,
-            vec![1400.0, 1401.0, 1402.0, 1403.0],
-            "the frame did not keep the first four and drop the rest"
+            held, want,
+            "the frame did not keep the first {} and drop the rest",
+            MOST_CLOUDS
         );
+        // and the cap is a cap, rather than this having asked for
+        // fewer than it allows. Spec 0172: xanadu's sky hangs three
+        // decks and a body, and the glitter over its bridge is the
+        // fifth. In a const block because the answer is known while
+        // this compiles, and clippy is right that an assertion which
+        // cannot vary at runtime does not belong at runtime.
+        const {
+            assert!(
+                MOST_CLOUDS >= 5,
+                "a frame carries fewer than five clouds, and xanadu's sky and its bridge want five"
+            )
+        };
     }
 
     /// Spec 0157. A shader binds the textures it was built with, so every
